@@ -92,6 +92,9 @@ h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
 .td-sec:first-child{padding-top:2px}
 .td-sec__name{font-size:12px;font-weight:600;opacity:.9}
 .td-sec__note{font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+/* The block's own control sits at the far right of its heading, so it reads as
+   belonging to the rows underneath it and not to the block above. */
+.td-sec>.td-tab__btn{margin-left:auto;align-self:center}
 .td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-task[data-status='completed']{opacity:.5}
 .td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}

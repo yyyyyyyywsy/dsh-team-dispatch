@@ -495,6 +495,16 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
     String(nextTurn[0]?.source?.summary ?? '').startsWith('你插了话 · 协议已重装'),
     String(nextTurn[0]?.source?.summary ?? ''))
 
+  // 真插话的 messages 是上一步的批次，里面没有刚打的那句；只有 payload.turn 变了。
+  // 用 countTurns 判会漏掉整整一类插话（台账里 user/settings 各 0 条就是这么来的），
+  // 所以这条显式带 turn 而不带新消息。
+  const midRun = presences(await holder.ctx.run('agent/pre-step',
+    { agent: { id: sid }, messages: secondTurn, step: 1, turn: 3 }, async () => ({ kind: 'enter', messages: secondTurn })))
+  check('插话靠 payload.turn 也能触发（messages 里没有新消息）', midRun.length === 1, String(midRun.length))
+  check('靠 turn 触发的那条也是「你插了话」',
+    String(midRun[0]?.source?.summary ?? '').startsWith('你插了话 · 协议已重装'),
+    String(midRun[0]?.source?.summary ?? ''))
+
   // 改设置：同一个会话、同一轮、什么都不动，只把 reusePolicy 翻一下。
   // 只 apply 一次，然后改那个被闭包引用的对象——配置是每次请求重算的，
   // 再 apply 一次会叠出第二套钩子，测的就不是「改设置」而是「重复注册」。

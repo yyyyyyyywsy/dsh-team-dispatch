@@ -1181,6 +1181,9 @@ window.__ModuleLoader__.load({
 .td-sec:first-child{padding-top:2px}
 .td-sec__name{font-size:12px;font-weight:600;opacity:.9}
 .td-sec__note{font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+/* The block's own control sits at the far right of its heading, so it reads as
+   belonging to the rows underneath it and not to the block above. */
+.td-sec>.td-tab__btn{margin-left:auto;align-self:center}
 .td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-task[data-status='completed']{opacity:.5}
 .td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}
@@ -1491,12 +1494,16 @@ window.__ModuleLoader__.load({
      * makes you count them by eye.
      */
     function Section (props) {
-      const { t, nameKey, note } = props
+      const { t, nameKey, note, action } = props
       return react.createElement(
         'div',
         { className: 'td-sec' },
         react.createElement('span', { className: 'td-sec__name' }, t(nameKey)),
         note === '' ? null : react.createElement('span', { className: 'td-sec__note' }, note),
+        // A control that changes what this block lists belongs on this block's
+        // heading. In the bar it sat above the subagent table, so "show completed
+        // tasks" read as if it filtered the agents.
+        action === undefined || action === null ? null : action,
       )
     }
 
@@ -1944,7 +1951,6 @@ window.__ModuleLoader__.load({
         },
         t(labelKey),
       )
-
       return react.createElement(
         'div',
         { className: 'td-view', ref: box.ref },
@@ -1952,7 +1958,6 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'td-view__bar' },
           react.createElement('span', { className: 'td-view__title' }, t('view.title')),
-          barToggle('showCompletedInPanel', 'view.showDone', showDone),
           barToggle('redispatchNudge', 'view.redispatch', redispatch),
           react.createElement(
             'button',
@@ -1994,6 +1999,7 @@ window.__ModuleLoader__.load({
             note: openTasks === tasks.length
               ? t('view.tasksIdle').replace('{n}', String(tasks.length))
               : t('view.tasksCount').replace('{n}', String(tasks.length)).replace('{open}', String(openTasks)),
+            action: barToggle('showCompletedInPanel', 'view.showDone', showDone),
           }),
           react.createElement(TaskRows, { t, tasks, width }),
         ),

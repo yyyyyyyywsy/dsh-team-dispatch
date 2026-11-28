@@ -393,11 +393,20 @@ async function settle (ms) {
   check('行表拿到了量出来的宽度', rowsNode.length === 1 && rowsNode[0].props.width === 900,
     String(rowsNode[0]?.props.width))
   const bars = collect(tree, (node) => node.props.className === 'td-view__bar')
-  // 顶栏四个按钮：显示已完成、连续派发、本会话派发、刷新。前两个是用户
-  // 在真实页面里找不到入口的那两项——它们只在快捷面板和设置页出现过。
-  check('视图按钮：显示已完成 / 连续派发 / 派发开关 / 刷新',
-    bars.length === 1 && collect(bars[0], (node) => node.type === 'button').length === 4,
+  // 顶栏三个按钮：连续派发、本会话派发、刷新。「显示已完成任务」挪到了任务板
+  // 那一块的标题上——它只影响下面那张表，挂在顶栏会读成「筛子智能体」。
+  check('视图按钮：连续派发 / 派发开关 / 刷新',
+    bars.length === 1 && collect(bars[0], (node) => node.type === 'button').length === 3,
     String(bars.length === 1 ? collect(bars[0], (node) => node.type === 'button').length : 'no-bar'))
+  // Section 是函数组件，元素树里它的 props 是 {t, nameKey, note, action}，
+  // 没有 className——按 nameKey 认，别按渲染后的 DOM 认。
+  const secs = collect(tree, (node) => node.props.nameKey === 'view.agents' || node.props.nameKey === 'view.tasks')
+  const tasksSec = secs.find((node) => node.props.nameKey === 'view.tasks')
+  const agentsSec = secs.find((node) => node.props.nameKey === 'view.agents')
+  check('任务板标题上挂着「显示已完成任务」开关',
+    tasksSec !== undefined && tasksSec.props.action?.type === 'button', String(tasksSec?.props?.action?.type))
+  check('子智能体那块标题上没有按钮', agentsSec !== undefined && agentsSec.props.action === undefined,
+    String(agentsSec?.props?.action))
   renderState.effects.length = 0
 }
 

@@ -829,7 +829,13 @@ export function apply (ctx, rawConfig) {
       // though its board still has completed rows. Seeding from the replayed
       // board is what keeps the setting's promise across a restart.
       if (live.autoPurgeCompleted && live.purgeTiming !== 'off') seedPurgeFromBoard(snap)
-      enterTurn(snap, countTurns(payload?.messages))
+      // The host hands us the live turn index; counting user messages instead
+      // reads the batch from *before* the message that triggered this step, so
+      // a message the user types mid-run never moved the counter and the
+      // "you spoke" receipt never fired. Counting stays as the fallback for
+      // payloads that predate the field.
+      const turnNow = Number.isFinite(payload?.turn) ? payload.turn : countTurns(payload?.messages)
+      enterTurn(snap, turnNow)
 
       const notices = []
 

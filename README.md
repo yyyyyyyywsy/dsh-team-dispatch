@@ -165,7 +165,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 - **投影缺失写 `—`，不写 `0`。** `tokenUsage` 先按扁平形状读（计数器就挂在对象上）；扁平里一个计数器都没有时，才回退旧存档的 `totals` 包装，所以存量会话不会整列变空。两种形状都没有才显示 `—`。
 - **`external` 子代理跳过**，和宿主自己的子代理列表一致。
 - **「还在跑」只认 `subagentTiming.active`。** 宿主在投影里不发 `running` 这种键，只发 `settledMs`（已收工的累计耗时）和一个可选的 `active`。有 `active` 就是在跑，没有就是已收工——按别的键判会把所有行都当成已完成，每秒走表也永远起不来。
-- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。顶栏那个「显示已完成任务」按钮控制两块里的已完成项显不显示（对应 `showCompletedInPanel`，默认关）。
+- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。「显示已完成任务」按钮控制两块里的已完成项显不显示（对应 `showCompletedInPanel`，默认关）；它挂在**任务板那一块的标题上**，不挂在顶栏——它只筛下面那张表，放顶栏会被读成「筛子智能体」。
 
 列宽按百分比分（`[5,17,21,22,9,9,7,5,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列，640px 九列仍在。`agent` 与 `doing` 的地板定得比看上去该有的窄（58/68px）是有原因的：九列地板加起来 490px，640px 窗口的内容盒只有 480px，地板再宽一点就会触发挤压分支，每列都被压到地板以下，反而更难看。
 
@@ -184,9 +184,9 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 
 | 文件 | 打包副本 `test/` | 工作区 `工具/` |
 |---|---|---|
-| `smoke.mjs` | 143 通过 0 失败 | 143 通过 0 失败 |
+| `smoke.mjs` | 145 通过 0 失败 | 145 通过 0 失败 |
 | `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
-| `client-residue.mjs` | 62 通过 0 失败 | 62 通过 0 失败 |
+| `client-residue.mjs` | 64 通过 0 失败 | 64 通过 0 失败 |
 | `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
 | `verify-real.mjs` | 不在包内（要装好的 DSH） | 15 通过 0 失败 |
 | `render-fixtures.mjs` | EXIT=0 | EXIT=0 |
@@ -280,6 +280,7 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 - **一轮一条 `turn`，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`，`presenceTurn` 在 `src/state.js` 的 `emptySnapshot()` 里初始成 `-1`。
 - **每个由头各记一个戳，只有自己写自己的。** `settings` 比签名、`reply` 记 `presenceReply`、`user` 记 `presenceUserTurn`。这里踩过一个真坑：最初命中之后无差别写满所有戳，结果首轮那条 `turn` 把 `presenceReply` 也占了，于是「子代理回报」永远被判成「已经说过了」，那条一次都不会出现——**四组断言全绿，功能是死的**。现在只有 `presenceWhy === 'reply'` 时才写 `presenceReply`。
 - **`reply` 的判据必须是 `resultTurn === snap.turn`。** 写成 `resultTurn !== undefined` 的话，上一轮那次回报会在本轮每一步都重播一遍。
+- **`user` 的判据是宿主的 `payload.turn`，不是数 `messages` 里的用户条数。** `pre-step` 收到的 `messages` 是**这一步之前**的那批历史，你刚打进去的那句还没进来——按条数数，插话永远不改变计数，`user` 这条就一次都不会发。真踩过：台账里 `turn` 四条、`reply` 一条，`user` 与 `settings` 各 0 条，而当时连插了六句。现在 `index.js` 读 `payload.turn`（宿主本来就在发，`step` 也一直是从这儿读的），读不到才回落数条数。
 - **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；收据往后放。这不只是排版问题：`工具/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，收据排最前就会被当成催收取走；现在改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。
 - **`summary` 上限 120 字**（`index.js` 的 `SUMMARY_MAX`，宿主折叠行的截断上限）；六种前缀实测最长 30 字。
 - **`kind` 必须是 `plugin:<name>`。** 裸 `kind: 'plugin'` 会被会话格式 v4 的编码器拒掉，报 `SessionFormatError: format v4 message requires a producer-owned source kind`；而且它是在落盘事件时抛的、跑在 `agent/pre-step` 处理器之外，表现是整个 turn 失败。
