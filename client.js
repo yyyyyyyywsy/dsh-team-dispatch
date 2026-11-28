@@ -76,13 +76,11 @@ window.__ModuleLoader__.load({
       'panel.reusePolicy': '子代理复用策略',
       'panel.reusePolicyDesc': '长期策略，对所有会话生效',
       'panel.policy.reuse': '优先复用已有的子代理',
-      'panel.policy.reuseDesc': '同一模块、同一片代码，交给碰过它的那个',
       'panel.policy.new': '始终新派子代理',
-      'panel.policy.newDesc': '每次都开一个新的，上下文干净但不带前情',
-      'panel.mode': '派发模式',
-      'panel.modeDesc': 'A 全部派给团队；B 主代理也占一条任务',
-      'panel.modeA.desc': '主代理只做拆解、判定与汇总',
-      'panel.modeB.desc': '主代理自己也领一条，写在自己的手里',
+      'panel.dispatchMode': '本会话派发模式',
+      'panel.dispatchModeDesc': '只影响这个对话；新对话沿用设置页的默认值',
+      'panel.modeA': 'A · 全部派给团队',
+      'panel.modeB': 'B · 主代理也占一条',
       'panel.purge': '自动清理已完成任务',
       'panel.purgeDesc': '长期策略，收工后把完成的任务从板上删掉',
       'panel.goal': '为子代理开启目标模式',
@@ -190,13 +188,11 @@ window.__ModuleLoader__.load({
       'panel.reusePolicy': 'Subagent reuse policy',
       'panel.reusePolicyDesc': 'Long-term policy, every conversation',
       'panel.policy.reuse': 'Reuse an existing subagent',
-      'panel.policy.reuseDesc': 'Same module, same files: hand it to whoever already touched them',
       'panel.policy.new': 'Always spawn a new subagent',
-      'panel.policy.newDesc': 'A fresh context every time: clean, but with no shared history',
-      'panel.mode': 'Dispatch stance',
-      'panel.modeDesc': 'A sends everything out; B keeps one task with the lead',
-      'panel.modeA.desc': 'The lead only splits, judges and summarises',
-      'panel.modeB.desc': 'The lead takes one task itself, so it writes code too',
+      'panel.dispatchMode': 'Stance for this conversation',
+      'panel.dispatchModeDesc': 'Applies here only; new conversations use the settings default',
+      'panel.modeA': 'A · everything goes out',
+      'panel.modeB': 'B · the lead keeps one task',
       'panel.purge': 'Purge completed tasks',
       'panel.purgeDesc': 'Long-term policy; drop finished tasks off the board after reporting',
       'panel.goal': 'Goal mode for subagents',
@@ -1085,8 +1081,16 @@ window.__ModuleLoader__.load({
 .td-panel__mark--checkbox{border-radius:4px;border:1px solid currentColor}
 .td-panel__mark--checkbox[data-on='true']{background:currentColor}
 .td-panel__mark--checkbox[data-on='true'] span{color:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e))}
-.td-panel__mark--radio{border-radius:50%;border:1px solid currentColor}
-.td-panel__dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+/* One row per one-of-N question: label and explanation on the left, a native
+   select on the right. It replaced two radio rows per question, which cost three
+   lines each and still made you read both options to see which was in force. */
+.td-panel__pick{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:7px}
+.td-panel__pick:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-panel__pickhead{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.td-panel__picklabel{font-size:13px}
+.td-panel__select{flex:none;max-width:168px;padding:4px 6px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px;color-scheme:dark light}
+.td-panel__select option{background:var(--dsh-bg,#1b1b1f);color:var(--dsh-fg,#e6e6e6)}
+.td-panel__select:disabled{opacity:.55;cursor:not-allowed}
 .td-panel__error{margin:2px 8px 4px;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:6px;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
 .td-panel__footer{margin-top:4px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.22));padding-top:6px}
 .td-panel__row--footer{font-size:12px;opacity:.9}
@@ -1285,29 +1289,27 @@ window.__ModuleLoader__.load({
       const value = store.value
       const canWrite = ready && !store.busy
       const policy = reusePolicyOf(value)
-      const own = ownChoice(store.sessions, chat)
+      const stance = dispatchModeOf(store.sessions, chat, value.dispatchMode)
       const purge = value.autoPurgeCompleted === true
       const goal = value.subagentGoalMode === true
       const subject = value.meaningfulSubject !== false
       const resume = value.resumeInterrupted !== false
 
-      const mark = (kind, on) => react.createElement(
+      const mark = (on) => react.createElement(
         'span',
-        { className: `td-panel__mark td-panel__mark--${kind}`, 'data-on': on ? 'true' : 'false' },
-        kind === 'radio'
-          ? (on ? react.createElement('span', { className: 'td-panel__dot' }) : null)
-          : (on ? react.createElement('span', null, '✓') : null),
+        { className: 'td-panel__mark td-panel__mark--checkbox', 'data-on': on ? 'true' : 'false' },
+        on ? react.createElement('span', null, '✓') : null,
       )
 
-      // The group head says what the group means; a row says only what makes this
-      // option different from its sibling. Repeating the group sentence on every
-      // row is how a two-item choice ends up looking like three paragraphs.
-      const item = (key, labelKey, descKey, on, act, live, kind) => react.createElement(
+      // A row is a switch: one question with two states, both of them true at
+      // different times. The one-of-N questions above are dropdowns instead,
+      // because a checkbox cannot say "exactly one" and needs a tie-break rule.
+      const item = (key, labelKey, descKey, on, act, live) => react.createElement(
         'button',
         {
           key,
           type: 'button',
-          role: kind === 'radio' ? 'menuitemradio' : 'menuitemcheckbox',
+          role: 'menuitemcheckbox',
           className: 'td-panel__row',
           disabled: !live,
           title: t(descKey),
@@ -1318,17 +1320,36 @@ window.__ModuleLoader__.load({
           react.createElement('span', null, t(labelKey)),
           react.createElement('span', { className: 'td-panel__sub' }, t(descKey)),
         ),
-        mark(kind, on),
+        mark(on),
       )
 
-      const group = (key, labelKey, descKey, children) => react.createElement(
-        'div',
-        { key, className: 'td-panel__group', role: 'group', 'aria-label': t(labelKey) },
-        react.createElement('div', { className: 'td-panel__grouphead' },
-          react.createElement('span', { className: 'td-panel__grouplabel' }, t(labelKey)),
+      // One dropdown per one-of-N question, and no checkboxes for them. The panel
+      // used to draw these as two radio rows; a dropdown costs one line instead of
+      // three, and the answer is legible without reading both labels to work out
+      // which one is ticked. A select also cannot express "both", which is the
+      // property we actually want.
+      const picker = (key, labelKey, descKey, current, options, apply, live) => react.createElement(
+        'label',
+        { key, className: 'td-panel__pick' },
+        react.createElement('span', { className: 'td-panel__pickhead' },
+          react.createElement('span', { className: 'td-panel__picklabel' }, t(labelKey)),
           react.createElement('span', { className: 'td-panel__sub' }, t(descKey)),
         ),
-        ...children,
+        react.createElement(
+          'select',
+          {
+            className: 'td-panel__select',
+            value: current,
+            disabled: !live,
+            'aria-label': t(labelKey),
+            onChange: (event) => apply(event.target.value),
+          },
+          ...options.map((option) => react.createElement(
+            'option',
+            { key: option.value, value: option.value },
+            t(option.labelKey),
+          )),
+        ),
       )
 
       const setShared = (patch) => { void write(remote, patch) }
@@ -1337,16 +1358,22 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'td-panel', role: 'menu', 'aria-label': t('panel.title') },
         react.createElement('div', { className: 'td-panel__title' }, t('panel.title')),
-        group('policy', 'panel.reusePolicy', 'panel.reusePolicyDesc', [
-          item('reuse', 'panel.policy.reuse', 'panel.policy.reuseDesc', policy === 'reuse',
-            () => setShared({ reusePolicy: 'reuse' }), canWrite, 'radio'),
-          item('new', 'panel.policy.new', 'panel.policy.newDesc', policy === 'new',
-            () => setShared({ reusePolicy: 'new' }), canWrite, 'radio'),
-        ]),
-        item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setShared({ autoPurgeCompleted: !purge }), canWrite, 'checkbox'),
-        item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setShared({ resumeInterrupted: !resume }), canWrite, 'checkbox'),
-        item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setShared({ subagentGoalMode: !goal }), canWrite, 'checkbox'),
-        item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setShared({ meaningfulSubject: !subject }), canWrite, 'checkbox'),
+        picker('policy', 'panel.reusePolicy', 'panel.reusePolicyDesc', policy, [
+          { value: 'reuse', labelKey: 'panel.policy.reuse' },
+          { value: 'new', labelKey: 'panel.policy.new' },
+        ], (next) => setShared({ reusePolicy: next }), canWrite),
+        // Per-conversation, not saved into the shared column: the settings page
+        // holds the value new conversations inherit, and this one overrides it for
+        // the conversation you are in — which is the only place the distinction is
+        // visible, so it belongs here and not only in the full form.
+        picker('stance', 'panel.dispatchMode', 'panel.dispatchModeDesc', stance, [
+          { value: 'A', labelKey: 'panel.modeA' },
+          { value: 'B', labelKey: 'panel.modeB' },
+        ], (next) => { void write(remote, {}, { entry: { dispatchMode: next } }) }, canWrite),
+        item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setShared({ autoPurgeCompleted: !purge }), canWrite),
+        item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setShared({ resumeInterrupted: !resume }), canWrite),
+        item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setShared({ subagentGoalMode: !goal }), canWrite),
+        item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setShared({ meaningfulSubject: !subject }), canWrite),
         ...(store.writeError !== ''
           ? [react.createElement('div', { key: 'err', className: 'td-panel__error' }, `${t('panel.saveFailed')}: ${store.writeError}`)]
           : []),

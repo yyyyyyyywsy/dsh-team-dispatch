@@ -311,8 +311,20 @@ async function settle (ms) {
   const stanceLabels = collect(tree, (node) => node.props['aria-label'] === 'panel.mode'
     || node.children.some((child) => child === 'panel.mode' || child === 'panel.modeDesc'))
   check('快捷面板里没有派发模式分组', stanceLabels.length === 0, `命中 ${stanceLabels.length} 个`)
-  const policy = collect(tree, (node) => node.props.title === 'panel.policy.reuseDesc')
-  check('复用策略那一组还在', policy.length === 1, `命中 ${policy.length} 个`)
+  // 互斥项改成下拉之后，原来的「组标题 + 两行 radio」整个没了。断言打在三处：
+  // 两个互斥问题各有一个 select、选项值对得上、面板里不再有 radio 标记。
+  const selects = collect(tree, (node) => node.type === 'select')
+  check('快捷面板有两个下拉（复用策略 / 派发模式）', selects.length === 2, `命中 ${selects.length} 个`)
+  // 渲染树里 option 是 select 的 children，不是 props.children —— mini-react 的
+  // createElement 把散参收进 children，props 里只留显式传入的那些。
+  const values = selects.map((node) => (node.children ?? []).map((child) => child?.props?.value))
+  check('复用的是 reuse/new 两项', JSON.stringify(values[0]) === JSON.stringify(['reuse', 'new']),
+    JSON.stringify(values[0]))
+  check('派发模式是 A/B 两项', JSON.stringify(values[1]) === JSON.stringify(['A', 'B']),
+    JSON.stringify(values[1]))
+  const radios = collect(tree, (node) => node.props.role === 'menuitemradio'
+    || (typeof node.props.className === 'string' && node.props.className.includes('td-panel__mark--radio')))
+  check('快捷面板里没有 radio 行', radios.length === 0, `命中 ${radios.length} 个`)
 }
 
 // 3) 顶栏视图：宽度是量出来的（这里替身给的是 window.innerWidth=900），旧实现
