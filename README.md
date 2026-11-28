@@ -41,6 +41,23 @@
 
 ## 怎么装
 
+两条路，装完都要重启 DeepSeek Harness。
+
+### 从 npm 装（推荐）
+
+```bash
+bash scripts/install-npm.sh               # 默认装进 desktop profile
+bash scripts/install-npm.sh web           # 或指定 profile
+bash scripts/install-npm.sh desktop 0.4.12  # 钉版本
+```
+
+脚本做三件事：备份 profile 的 `package.json` / `cordis.patch.yml` / `pnpm-lock.yaml`；
+`pnpm add dsh-team-dispatch@<version>`；把包名追加进 profile `package.json` 的 `dsh.profile.bundles`。
+
+第三步不能省。DSH 是按 profile 的 bundles 清单加载插件的，光装进 `node_modules` 不会出现在插件列表里。
+
+### 从本地源码装
+
 ```bash
 # 在工程目录下（scripts/ 自包含，不需要工作单元里的其它目录）
 bash scripts/install-local.sh            # 默认装进 desktop profile
@@ -213,8 +230,8 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
 
-`npm pack` 出来的包是 15 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
-`index.js`、`package.json`、`scripts/` 2 份、`src/` 7 份。
+`npm pack` 出来的包是 16 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
+`index.js`、`package.json`、`scripts/` 3 份、`src/` 7 份。
 
 `render-fixtures.mjs` 的截图目录由 `TD_SHOT_DIR` 指定；没设时写 `中间产物/截图`
 （目录存在时），否则落到系统临时目录，不往 `node_modules` 里造文件。
