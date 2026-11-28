@@ -195,7 +195,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置；这五份脚本只在工作区有一份，不进 npm 包。
 
 ```bash
-node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
+node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查（每 6 步一次，派过也说）、状态重放、配置归一、台账字段
 node 工具/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
 node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
 node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配

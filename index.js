@@ -976,20 +976,44 @@ export function apply (ctx, rawConfig) {
       // Mid-turn, not turn-start. The protocol is assembled once per request, so
       // a turn that runs for twenty steps is still reading the text it started
       // with; if the plan changed halfway through, nothing in that text says so.
-      // This is the only place that speaks up inside a turn. Six steps is past
-      // the point where a single investigation has usually finished and the work
-      // either splits or does not.
-      if (dispatch && payload?.step >= RECHECK_STEP && snap.lastSpawnTurn !== snap.turn && snap.recheckTurn !== snap.turn) {
+      // This is the only place that speaks up inside a turn.
+      //
+      // Two things are worth saying, not one. "You haven't dispatched" was the
+      // only case at first, and that left the more common failure uncovered: a
+      // model that dispatches once at step 3 and then spends the next fifteen
+      // steps doing the rest itself, which is the serial fallback the whole
+      // plugin exists to prevent. So the reminder keeps firing either way and
+      // only the sentence changes — nudge now, or keep going after the result.
+      //
+      // Repeat, don't fire once: a turn that keeps going after step 6 goes quiet
+      // again, which is exactly the state this reminder exists to end.
+      // `recheckStep` holds the step of the last reminder in this turn, so
+      // 6, 12, 18… each get one; a new turn starts counting from 0. Every step
+      // would be worse than useless — a reminder that is always on screen stops
+      // being read, and it would crowd out the tool results it sits next to.
+      const recheckAt = Number.isFinite(payload?.step) ? payload.step : 0
+      const lastRecheck = snap.recheckTurn === snap.turn ? snap.recheckStep : 0
+      // A declared serial run is an answer, not a silence. Once the model has said
+      // so — for this turn or the whole session — the reminder has nothing left to
+      // ask for, and repeating it would train the model to ignore this line.
+      const declared = snap.soloAck !== null && snap.soloAck !== undefined
+      if (dispatch && !declared && recheckAt >= RECHECK_STEP && recheckAt - lastRecheck >= RECHECK_STEP) {
         snap.recheckTurn = snap.turn
+        snap.recheckStep = recheckAt
         const open = taskStats(snap).open
+        const dispatched = snap.lastSpawnTurn === snap.turn
         notices.push(createNoticeMessage(
-          `这一轮已经走了 ${payload.step} 步，还没有派出子代理。协议里的连续派发讲的是拿到结果或接到新要求就重新差分再派：如果剩下的活确实能并行，现在就 team_task_create + subagent；如果是同一条依赖链、同一批文件、共用同一个外部状态，用 team_serial_ack 声明一句，别沉默地一个人做完。`,
-          `连续派发 · 第 ${payload.step} 步还没派发`
+          dispatched
+            ? `这一轮已经走了 ${payload.step} 步，子代理派出去了。连续派发不是派一次就完：拿到一个结果就判定它、把剩下的活重新差分、能并行的立刻派下一批；队友回报之后这一步如果没有新派发，说明你把并行又收回成串行了。剩下的活如果确实都在同一条依赖链上、或者要改同一批文件、或者共用同一个外部状态，用 team_serial_ack 声明一句，那也算交代清楚。如果你确实在收尾汇总、剩下的活没有能并行的，也用它说一句「剩下的我自己收」，别一声不响地连着走十几步。`
+            : `这一轮已经走了 ${payload.step} 步，还没有派出子代理。协议里的连续派发讲的是拿到结果或接到新要求就重新差分再派：如果剩下的活确实能并行，现在就 team_task_create + subagent；如果是同一条依赖链、同一批文件、共用同一个外部状态，用 team_serial_ack 声明一句，别沉默地一个人做完。正在收尾汇总、确实没有能并行的活，也用它说一句。`,
+          dispatched
+            ? `连续派发 · 第 ${payload.step} 步派过之后还在跑`
+            : `连续派发 · 第 ${payload.step} 步还没派发`
         ))
         ledger({
           session: key, turn: snap.turn, event: 'nudge',
           tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.RECHECK_NUDGE,
-          reason: `step=${payload.step} open=${open}`,
+          reason: `step=${payload.step} open=${open} dispatched=${dispatched}`,
         })
       }
 

@@ -82,7 +82,12 @@ function emptySnapshot () {
     // protocol is assembled once per request, so a long turn keeps running on
     // the text it started with; if the plan changed halfway through, nothing
     // in that text says so. This is the one place that speaks up inside a turn.
+    //
+    // 这两个字段一起表示「上次在哪个 turn 的哪一步说过」：只说一次是不够的，
+    // 一轮跑二十步的话第一次说完之后剩下的十几步又回到没人提的状态。
+    // 改成按 step 间距重复（见 RECHECK_STEP），换 turn 时 step 从头数。
     recheckTurn: -1,
+    recheckStep: 0,
     // 本 turn 有没有调过 team_roster action=match，以及那次咨询到的高分候选名。
     // per-turn 不是 per-session：闸门管的是「这一次派发之前有没有先看一眼花名册」。
     // 一个 turn 里看一次就够，下一轮换了任务就得重新看；做成 per-session 的话，
