@@ -22,6 +22,7 @@
 export const COLUMNS = Object.freeze([
   'index',
   'agent',
+  'state',
   'doing',
   'model',
   'spend',
@@ -35,6 +36,7 @@ export const COLUMNS = Object.freeze([
 export const COLUMN_LABELS = Object.freeze({
   index: '编号',
   agent: '子智能体',
+  state: '状态',
   doing: '在做什么',
   model: '模型',
   spend: '花费',
@@ -52,7 +54,7 @@ export const COLUMN_LABELS = Object.freeze({
  * `deepseek-v4.1-flash` has to survive an ellipsis long enough to be recognised;
  * the text columns gave up the twelve points it costs.
  */
-export const COLUMN_FRACTIONS = Object.freeze([5, 17, 21, 22, 9, 9, 7, 5, 5])
+export const COLUMN_FRACTIONS = Object.freeze([4, 15, 8, 18, 21, 9, 8, 7, 5, 5])
 
 /** Horizontal padding the row body spends, and the gap between columns. */
 export const ROW_PADDING = 32
@@ -69,14 +71,15 @@ export const COLUMN_GAP = 16
  */
 export const COLUMN_MIN_PX = Object.freeze({
   index: 26,
-  agent: 58,
-  doing: 68,
-  model: 118,
-  spend: 50,
-  duration: 44,
-  cache: 50,
-  turns: 30,
-  steps: 30,
+  agent: 52,
+  state: 44,
+  doing: 52,
+  model: 106,
+  spend: 46,
+  duration: 42,
+  cache: 46,
+  turns: 24,
+  steps: 24,
 })
 
 /**
@@ -105,6 +108,7 @@ export function visibleColumns (width) {
   if (w < NARROW - 80) kept.delete('cache')
   if (w < NARROW - 120) kept.delete('model')
   if (w < NARROW - 160) kept.delete('duration')
+  if (w < NARROW - 200) kept.delete('doing')
   return COLUMNS.filter((column) => kept.has(column))
 }
 
@@ -308,14 +312,25 @@ export function cacheHitOf (usage) {
  * @param {object} [input.prices] - USD per token.
  * @returns {Record<string, string>} column key → cell text.
  */
-export function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now, prices }) {
+export function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now, timeline, prices }) {
   const fromStats = (key) => (stats !== null && typeof stats === 'object' && Number.isFinite(stats[key]) ? stats[key] : Number.NaN)
   const fromLast = (key) => (usage && usage.last && Number.isFinite(usage.last[key]) ? usage.last[key] : Number.NaN)
-  const turns = Number.isFinite(fromStats('turns')) ? fromStats('turns') : fromLast('turn')
-  const steps = Number.isFinite(fromStats('steps')) ? fromStats('steps') : fromLast('step')
+  // A child session has no `sessionStats` — nothing folds that projection for a
+  // subagent — but it does carry `contextTimeline`, whose `counts` holds the
+  // same two numbers. Reading only the first source left both columns as em
+  // dashes on every row while the other eight were full.
+  const fromCounts = (key) => {
+    const counts = timeline !== null && typeof timeline === 'object' ? timeline.counts : undefined
+    return counts !== null && typeof counts === 'object' && Number.isFinite(counts[key]) ? counts[key] : Number.NaN
+  }
+  const pick = (key, lastKey) => (Number.isFinite(fromStats(key)) ? fromStats(key) : Number.isFinite(fromCounts(key)) ? fromCounts(key) : fromLast(lastKey))
+  const turns = pick('turns', 'turn')
+  const steps = pick('steps', 'step')
   return {
     index: String(Number.isFinite(index) ? index : ''),
     agent: textOrDash(agent),
+    // The dictionary key, not the word: this function has no `t`.
+    state: running === true ? 'state.running' : 'state.settled',
     doing: textOrDash(doing),
     model: textOrDash(model),
     spend: formatSpend(spendOf(usage, prices)),

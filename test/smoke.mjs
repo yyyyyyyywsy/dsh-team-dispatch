@@ -15,7 +15,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const PLUGIN = join(HERE, '..')
+const PLUGIN = join(HERE, '..', '结果', 'dsh-team-dispatch')
 
 const { apply, __internals } = await import(`file:///${PLUGIN.replace(/\\/g, '/')}/index.js`)
 const { PROTOCOL_SECTION, CODE, PROTOCOL_ORDER } = await import(`file:///${PLUGIN.replace(/\\/g, '/')}/src/protocol.js`)
@@ -633,9 +633,10 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   check('打开派发：正文说的是「协议从现在起注入」',
     String(opened[0]?.content?.[0]?.text ?? '').includes('协议从现在起注入'),
     String(opened[0]?.content?.[0]?.text ?? '').slice(0, 80))
-  // 关掉时 dispatch 为 false，presenceNotice 统一换成「未注入」那句（HEAD.close
-  // 在 index.js:317 被这个分支盖掉），所以这里按 kind 取那条，再由台账 reason 证明
-  // 走的是 close 由头而不是 turn。
+  // 关掉时 dispatch 为 false。0.4.7 之前这个三元短路掉整张 HEAD 表，HEAD.close 从写
+  // 下来那天起就没被取到过，用户刚关掉派发看到的是「调度协议未注入」——跟刚做的动作对
+  // 不上。现在 close 由头单独成句，所以这里同时核三样：有一条、summary 是 close 那句、
+  // 台账 reason 是 close（证明走的不是 turn）。
   gateCfg.sessions = JSON.stringify({ [gateSid]: { dispatchOn: false } })
   const closedDecision = await gateBoot(1)
   const closed = (closedDecision.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch')
@@ -644,6 +645,12 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   check('再关掉派发：presence 仍有一条，台账 reason 记的是 close',
     closed.length === 1 && gateReasons.at(-1) === 'close',
     `${closed.length} / ${JSON.stringify(gateReasons)}`)
+  check('再关掉派发：summary 说的是「派发已关」，不是「未注入」',
+    String(closed[0]?.source?.summary ?? '').startsWith('派发已关 · 协议不注入'),
+    String(closed[0]?.source?.summary ?? ''))
+  check('再关掉派发：正文说的是「从现在起按空串装配」',
+    String(closed[0]?.content?.[0]?.text ?? '').includes('从现在起按空串装配'),
+    String(closed[0]?.content?.[0]?.text ?? '').slice(0, 60))
 
   // 排序：同一轮既有催收又有 presence 时，催收必须在前面。
   const orderHolder = fakeContext()

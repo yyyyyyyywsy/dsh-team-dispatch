@@ -305,9 +305,16 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn') {
   const afterReply = why === 'reply' && live.redispatchNudge !== false
     ? '现在做三件事，同一步做完：①判定这个结果——通过 / 不通过 / 需要补证；②重新差分手里剩下的活，哪些因为这条结果可以开工了、哪些还挡着；③立刻派出新一批能并行的（team_task_create + subagent），别攒着等全部回齐。剩下的事全是同一条依赖链、或者要改同一批文件、或者共用同一个外部状态，才不用再派——说不出属于哪一种，就是该派没派。'
     : ''
+  // `OPENING.close` was dead for the same reason `HEAD.close` was: the ternary
+  // below replaces the whole body when dispatch is off, so the one reason that
+  // can only happen while off never got to say what just happened. It read
+  // "not injected" right after the user turned injection off themselves.
+  const offText = `调度协议本会话未注入（${TAG}）：派发开关关着，协议段按空串装配，不进提示词。三条催办（催收 / 连续派发 / 催删）也一并停用。打开派发后，下一次请求就会注入。`
   const text = dispatch
     ? [opening, body, afterReply, gates].join('')
-    : `调度协议本会话未注入（${TAG}）：派发开关关着，协议段按空串装配，不进提示词。三条催办（催收 / 连续派发 / 催删）也一并停用。打开派发后，下一次请求就会注入。`
+    : why === 'close'
+      ? OPENING.close + offText
+      : offText
   const tail = `模式${mode === 'A' || mode === 'B' ? ` ${mode}` : ''} · ${live.reusePolicy === 'new' ? '每次新开' : '复用优先'} · ${live.redispatchNudge === false ? '连续派发已关' : '连续派发'}`
   const HEAD = {
     turn: '调度协议已注入',

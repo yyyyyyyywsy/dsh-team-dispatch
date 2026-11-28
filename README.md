@@ -34,7 +34,7 @@
 | `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
 | `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略与本会话派发模式各一个下拉、四项长期开关、「进入详细设置」入口 |
 | `settings-section.png` | 设置页条目：四组 20 项 |
-| `view-tab.png` | 顶栏台账：上下两块（子智能体九列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
+| `view-tab.png` | 顶栏台账：上下两块（子智能体十列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
 | `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
 
 重新生成：`node test/render-fixtures.mjs && python test/shoot.py`（第二句要 python 版 playwright + chromium）。
@@ -83,7 +83,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `autoPurgeCompleted` | 开启后让模型把已完成任务从板上删掉；关掉就一直留在板上 | `true` |
 | `purgeTiming` | `off` 关掉催删，只靠协议段里那条规矩自己清；`next-turn` / `immediate` 当前都走同一个位置——任务 complete 之后入待清理队列，下一次 `agent/pre-step` 提醒。两个值都合法、都会被归一保留，但实现里还没有分开的触发点 | `next-turn` |
 | `purgeNudgeLimit` | 同一条任务最多被催几次。超了就写一条 `purge:unfulfilled` 并停止再提——没人执行的提醒只是占上下文 | `2` |
-| `showCompletedInPanel` | 台账两块里的已完成项：开则置灰留在原位，关则直接不显示（子智能体那块看「还在不在跑」，任务板那块看 `status === 'completed'`）。`deleted` 的任务不受它影响，永远不显示 | `false` |
+| `showCompletedInPanel` | 只筛**任务板**里的 `status === 'completed'`：开则置灰留在原位，关则不显示。**子智能体那块不受它影响**——那张表列的是「这个会话派过哪些子代理」，收工的代理照样在，否则查不到谁干过什么。`deleted` 的任务永远不显示 | `false` |
 | `purgeArchive` | 任务 complete 的那一刻就把 id 和 subject 写进台账（`event: purge:archived`），这样行被删掉之后审计线索还在 | `true` |
 
 **没有 `mode: off`。** 关掉插件就那一件事，`enabled` 已经说了；表单里再来一个 off 就是两个门管同一个开关，一处关掉、另一处还显示开。旧存档里 `mode: off` 会被归一成 `enforce`，`enabled` 保持原样。
@@ -131,7 +131,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 
 标题里的数量是实时算的：子智能体那块写「共 3 个 · 1 个在跑」，任务板那块写「共 3 条 · 2 条未完成」。一块空着也照样出标题和一行说明，不会整块消失——消失就没法判断是「没有」还是「坏了」。
 
-#### 子智能体那块的九列
+#### 子智能体那块的十列
 
 列定义在 `src/ui.js` 的 `COLUMNS`，九个键固定顺序：
 
@@ -139,13 +139,14 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 |---|---|---|
 | `index` | 编号 | 行号，从 1 起 |
 | `agent` | 子智能体 | 子代理的 `name`，没有就用 `label`，再没有用 id 前 8 位 |
+| `state` | 状态 | `subagentTiming.active` 有值就是「运行中」，没有就是「已收工」。存的是字典键（`state.running` / `state.settled`），因为 `rowCells` 是纯函数、手上没有 `t` |
 | `doing` | 在做什么 | 优先取花名册里该代理的「干过什么」，没有再退回子代理的 `label`。宿主把 `label` 在创建时冻结、也没有改名接口，复用过一次的代理会一直显示它当初被造出来时的那件活，所以这里让会动的那一列赢。**花名册是全局的、`t1` 这种序号会跨对话重复**，所以还要拿子代理的 `createdAt` 挡一道：只认「最后使用时间」不早于本代理创建时间的那条登记。挡不住就回落 `label`，宁可显示旧活也不贴别人的活 |
 | `model` | 模型 | `modelSelection.next`，为空中退 `modelSelection.lastUsed`，取其中的 `model` |
 | `spend` | 花费 | `tokenUsage` 的四个**扁平**计数器（`uncachedInputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`）乘 `client.js` 里的单价表，只在客户端估算 |
 | `duration` | 耗时 | `subagentTiming`：`settledMs` 加上 `active.since` 到现在（还在跑）或到 `active.through`（已结束） |
 | `cache` | 缓存命中 | `cacheReadTokens / (cacheReadTokens + uncachedInputTokens + cacheWriteTokens)`，分母为 0 时显示 `—` |
-| `turns` | 轮数 | `sessionStats.turns`，缺失时回退 `tokenUsage.last.turn` |
-| `steps` | 步数 | `sessionStats.steps`，缺失时回退 `tokenUsage.last.step` |
+| `turns` | 轮数 | `sessionStats.turns`；子会话通常没有这个投影，回退 `contextTimeline.counts.turns`，再回退 `tokenUsage.last.turn` |
+| `steps` | 步数 | `sessionStats.steps`；同上，回退 `contextTimeline.counts.steps`，再回退 `tokenUsage.last.step` |
 
 #### 任务板那块的五列
 
@@ -166,9 +167,10 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 - **投影缺失写 `—`，不写 `0`。** `tokenUsage` 先按扁平形状读（计数器就挂在对象上）；扁平里一个计数器都没有时，才回退旧存档的 `totals` 包装，所以存量会话不会整列变空。两种形状都没有才显示 `—`。
 - **`external` 子代理跳过**，和宿主自己的子代理列表一致。
 - **「还在跑」只认 `subagentTiming.active`。** 宿主在投影里不发 `running` 这种键，只发 `settledMs`（已收工的累计耗时）和一个可选的 `active`。有 `active` 就是在跑，没有就是已收工——按别的键判会把所有行都当成已完成，每秒走表也永远起不来。
-- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。「显示已完成任务」按钮控制两块里的已完成项显不显示（对应 `showCompletedInPanel`，默认关）；它挂在**任务板那一块的标题上**，不挂在顶栏——它只筛下面那张表，放顶栏会被读成「筛子智能体」。
+- **两张表两种口径。** 上面那张列的是「这个会话派过哪些子代理」，**不管它现在还在不在跑**；下面那张列的是「还有哪些活没干完」。收工的代理照样在表里、状态写「已收工」、「在做什么」写破折号（花名册那条记录只说明它上一次干什么，画在收工行上会被读成活还没完）。行不抽走还有一个原因：抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。
+- **「显示已完成任务」只筛任务板**（对应 `showCompletedInPanel`，默认关），挂在**任务板那一块的标题上**。它不筛上面那张表，也不该挂顶栏——挂顶栏会被读成「筛子智能体」。
 
-列宽按百分比分（`[5,17,21,22,9,9,7,5,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列，640px 九列仍在。`agent` 与 `doing` 的地板定得比看上去该有的窄（58/68px）是有原因的：九列地板加起来 490px，640px 窗口的内容盒只有 480px，地板再宽一点就会触发挤压分支，每列都被压到地板以下，反而更难看。
+列宽按百分比分（`[4,15,8,18,21,9,8,7,5,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列（步数 → 轮数 → 缓存命中 → 模型 → 耗时 → 在做什么），640px 十列仍在，440px 以下才轮到「在做什么」。地板定得比看上去该有的窄是有原因的：十列地板加起来 462px，640px 窗口的内容盒只有 464px（`640 - 32 - 16*9`），地板再宽一点就会触发挤压分支，每列都被压到地板以下，反而更难看。
 
 ## 冒烟测试
 
@@ -176,7 +178,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 
 ```bash
 node test/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
-node test/ui-selftest.mjs      # 九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
+node test/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
 node test/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
 node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
 ```

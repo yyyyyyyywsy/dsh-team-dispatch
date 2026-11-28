@@ -131,7 +131,10 @@ window.__ModuleLoader__.load({
       'tab.routeHint': '只对这一条横条生效；写进台账的 requestedModel / requestedReasoning 是期望值。',
       'col.index': '编号',
       'col.agent': '子智能体',
+      'col.state': '状态',
       'col.doing': '在做什么',
+      'state.running': '运行中',
+      'state.settled': '已收工',
       'col.model': '模型',
       'col.spend': '花费',
       'col.duration': '耗时',
@@ -183,7 +186,7 @@ window.__ModuleLoader__.load({
       'field.purgeNudgeLimit': '催删次数上限',
       'field.purgeNudgeLimit.desc': '同一批任务催这么多次还不删就放弃，省得刷屏。',
       'field.showCompletedInPanel': '面板里显示已完成任务',
-      'field.showCompletedInPanel.desc': '开：已完成的行置灰留在列表底部；关：直接不显示。',
+      'field.showCompletedInPanel.desc': '只影响任务板：开，已完成的任务置灰留在底部；关，直接不显示。子智能体表永远列全部子代理。',
       'field.purgeArchive': '删除前留档',
       'field.purgeArchive.desc': '把任务完整字段写进台账再删，事后还能查。',
       'field.rosterPath': '花名册路径',
@@ -266,7 +269,10 @@ window.__ModuleLoader__.load({
       'tab.routeHint': 'Applies to this row only; requestedModel / requestedReasoning in the ledger are expectations.',
       'col.index': '#',
       'col.agent': 'Subagent',
+      'col.state': 'State',
       'col.doing': 'Working on',
+      'state.running': 'Running',
+      'state.settled': 'Settled',
       'col.model': 'Model',
       'col.spend': 'Spend',
       'col.duration': 'Elapsed',
@@ -318,7 +324,7 @@ window.__ModuleLoader__.load({
       'field.purgeNudgeLimit': 'Purge reminder ceiling',
       'field.purgeNudgeLimit.desc': 'Give up on a batch after this many reminders.',
       'field.showCompletedInPanel': 'Show completed rows',
-      'field.showCompletedInPanel.desc': 'On: greyed out at the bottom. Off: not shown at all.',
+      'field.showCompletedInPanel.desc': 'Task board only: on keeps finished tasks greyed out at the bottom, off hides them. The subagent table always lists every subagent.',
       'field.purgeArchive': 'Archive before deleting',
       'field.purgeArchive.desc': 'Write the whole task into the ledger before it goes.',
       'field.rosterPath': 'Roster path',
@@ -408,8 +414,8 @@ window.__ModuleLoader__.load({
     // be task/subject, which made the ledger read like a task list: a row is a
     // subagent, and the work it happens to hold is one of its attributes. The task
     // board is a separate block below, so the two never get confused again.
-    const COLUMNS = ['index', 'agent', 'doing', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
-    const COLUMN_FRACTIONS = [5, 17, 21, 22, 9, 9, 7, 5, 5]
+    const COLUMNS = ['index', 'agent', 'state', 'doing', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
+    const COLUMN_FRACTIONS = [4, 15, 8, 18, 21, 9, 8, 7, 5, 5]
     const NARROW = 640
     const ROW_PADDING = 32
     const COLUMN_GAP = 16
@@ -417,8 +423,8 @@ window.__ModuleLoader__.load({
     // needs 44px, so each column reserves what its own header needs and only the
     // surplus is split by COLUMN_FRACTIONS.
     const COLUMN_MIN_PX = {
-      index: 26, agent: 58, doing: 68, model: 118,
-      spend: 50, duration: 44, cache: 50, turns: 30, steps: 30,
+      index: 26, agent: 52, state: 44, doing: 52, model: 106,
+      spend: 46, duration: 42, cache: 46, turns: 24, steps: 24,
     }
     // No `off`: that is what the plugin's own switch means, and it lives in the
     // plugin list. A second off in the form is how one of them says on while the
@@ -437,6 +443,7 @@ window.__ModuleLoader__.load({
       if (w < NARROW - 80) kept.delete('cache')
       if (w < NARROW - 120) kept.delete('model')
       if (w < NARROW - 160) kept.delete('duration')
+      if (w < NARROW - 200) kept.delete('doing')
       return COLUMNS.filter((column) => kept.has(column))
     }
 
@@ -596,20 +603,30 @@ window.__ModuleLoader__.load({
      * `{turns, steps}`. `usage.last` was this plugin's guess and the host never
      * published it, which is why both columns stayed em dashes.
      */
-    function countOf (stats, key, usage) {
+    function countOf (stats, key, usage, timeline) {
       if (stats !== null && typeof stats === 'object' && Number.isFinite(stats[key])) return stats[key]
+      // A subagent session rarely carries `sessionStats` — nothing folds that
+      // projection for a child — but `dsh-context` folds the same two counters
+      // into `contextTimeline.counts`, which a child does have. Reading the
+      // second source is what keeps these two columns from being em dashes on
+      // every row of a table whose other columns are full.
+      const counts = timeline !== null && typeof timeline === 'object' ? timeline.counts : undefined
+      if (counts !== null && typeof counts === 'object' && Number.isFinite(counts[key])) return counts[key]
       if (usage && usage.last && Number.isFinite(usage.last[key === 'turns' ? 'turn' : 'step'])) {
         return usage.last[key === 'turns' ? 'turn' : 'step']
       }
       return Number.NaN
     }
 
-    function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now }) {
-      const turns = countOf(stats, 'turns', usage)
-      const steps = countOf(stats, 'steps', usage)
+    function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now, timeline }) {
+      const turns = countOf(stats, 'turns', usage, timeline)
+      const steps = countOf(stats, 'steps', usage, timeline)
       return {
         index: String(Number.isFinite(index) ? index : ''),
         agent: textOrDash(agent),
+        // The dictionary key, not the word: rowCells is pure and has no `t`.
+        // SubagentRows translates it at the point of render.
+        state: running === true ? 'state.running' : 'state.settled',
         doing: textOrDash(doing),
         model: textOrDash(model),
         spend: formatSpend(spendOf(usage)),
@@ -1177,6 +1194,7 @@ window.__ModuleLoader__.load({
 .td-row__head:hover{background:transparent}
 .td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
 .td-cell--agent{font-size:13px;font-weight:600}
+.td-cell--state{font-size:12px;opacity:.86}
 .td-cell--doing{font-size:13px}
 .td-cell--model{opacity:.82}
 .td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
@@ -1547,9 +1565,9 @@ window.__ModuleLoader__.load({
         },
         ...visible.map((column) => react.createElement('div', {
           key: column,
-          className: `td-cell${column === 'agent' ? ' td-cell--agent' : ''}${column === 'doing' ? ' td-cell--doing' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
-          title: row.cells[column],
-        }, column === 'index' ? String(index + 1) : row.cells[column])),
+          className: `td-cell${column === 'agent' ? ' td-cell--agent' : ''}${column === 'state' ? ' td-cell--state' : ''}${column === 'doing' ? ' td-cell--doing' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+          title: column === 'state' ? t(row.cells[column]) : row.cells[column],
+        }, column === 'index' ? String(index + 1) : column === 'state' ? t(row.cells[column]) : row.cells[column])),
       ))
       return react.createElement('div', null, header, ...body)
     }
@@ -1784,7 +1802,12 @@ window.__ModuleLoader__.load({
       return out
     }
 
-    function readRows (sessionId, now, showDone = true) {
+    // `showDone` is deliberately not a parameter: this table lists every
+    // subagent the session ever spawned, running or settled. The task board
+    // below is the only surface `showCompletedInPanel` filters — a settled
+    // agent is still a row here, because "who worked on this" and "what work
+    // is left" are two different questions and only one of them is a task.
+    function readRows (sessionId, now) {
       if (typeof sessionId !== 'string' || sessionId === '' || projectionSource === undefined) return []
       let values
       try {
@@ -1809,6 +1832,7 @@ window.__ModuleLoader__.load({
         const usage = childValues && childValues.tokenUsage ? childValues.tokenUsage : undefined
         const stats = childValues && childValues.sessionStats ? childValues.sessionStats : undefined
         const timing = childValues && childValues.subagentTiming ? childValues.subagentTiming : undefined
+        const timeline = childValues && childValues.contextTimeline ? childValues.contextTimeline : undefined
         const name = typeof child.name === 'string' && child.name !== ''
           ? child.name
           : typeof child.label === 'string' && child.label !== ''
@@ -1841,7 +1865,6 @@ window.__ModuleLoader__.load({
         const model = selection && typeof selection.model === 'string' && selection.model !== ''
           ? selection.model
           : undefined
-        if (!running && showDone === false) continue
         const cells = rowCells({
           index: rows.length + 1,
           agent: name,
@@ -1852,8 +1875,9 @@ window.__ModuleLoader__.load({
           timing,
           running,
           now,
+          timeline,
         })
-        rows.push({ id, name, doing, cells, model, running })
+        rows.push({ id, name, doing, cells, model, running, state: cells.state })
       }
       return rows
     }
@@ -1944,7 +1968,7 @@ window.__ModuleLoader__.load({
       }, [sessionId])
 
       const showDoneNow = store.value.showCompletedInPanel !== false
-      const rows = readRows(sessionId, store.now, showDoneNow)
+      const rows = readRows(sessionId, store.now)
       const tasks = readTasks(sessionId, showDoneNow)
       const ready = store.phase === 'ready'
       const value = store.value

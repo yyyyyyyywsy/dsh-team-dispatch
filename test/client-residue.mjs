@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const CLIENT = path.join(HERE, '..', 'client.js')
+const CLIENT = path.join(HERE, '..', '结果', 'dsh-team-dispatch', 'client.js')
 
 let passed = 0
 let failed = 0
@@ -520,6 +520,62 @@ async function settle (ms) {
   check('已收工的行 doing 是空串', settled[0]?.doing === '', JSON.stringify(settled[0]?.doing))
 
   harness.store.roster = before
+  harness.setProjectionSource(undefined)
+}
+
+// 子智能体表与任务板是两张表，两种口径。表列的是「这个会话派过哪些子代理」，
+// 不管它现在还在不在跑；任务板列的是「还有哪些活没干完」。「显示已完成」是
+// 后一张表的筛子，早先把它也套到子智能体表上，收工的代理整行消失，于是
+// 「谁干过这件事」这个唯一能回答的问题没了答案。
+{
+  const T = Date.parse('2026-11-28T10:00:00')
+  const projections = {
+    'sess-m': {
+      subagentCatalog: [
+        { id: 'm1', createdAt: T, mode: 'continuable', name: 't1', label: '还在跑' },
+        { id: 'm2', createdAt: T, mode: 'continuable', name: 't2', label: '已交差' },
+      ],
+    },
+    m1: { subagentTiming: { settledMs: 0, active: { since: T, through: T } } },
+    m2: { subagentTiming: { settledMs: 3000 } },
+  }
+  harness.setProjectionSource((id) => projections[id])
+  const both = harness.readRows('sess-m', T + 1000)
+  check('收工的行也在表里', both.length === 2, `rows=${both.length}`)
+  check('在跑的行 state 是在跑', both[0]?.state === 'state.running', String(both[0]?.state))
+  check('收工的行 state 是已收工', both[1]?.state === 'state.settled', String(both[1]?.state))
+  check('state 进到 cells 里', both[1]?.cells.state === 'state.settled', String(both[1]?.cells.state))
+
+  // 子会话没有 sessionStats —— 没有插件替子代理折那个投影 —— 但 contextTimeline
+  // 是有的，counts 里就是同一对数字。只认前一个源的话这两列永远是破折号。
+  harness.setProjectionSource((id) => (id === 'sess-m'
+    ? { subagentCatalog: [{ id: 'm3', createdAt: T, mode: 'continuable', name: 't3', label: '有 timeline' }] }
+    : id === 'm3'
+      ? { subagentTiming: { settledMs: 500 }, contextTimeline: { counts: { turns: 4, steps: 11 } } }
+      : undefined))
+  const fromTimeline = harness.readRows('sess-m', T)
+  check('轮数从 contextTimeline 兜底', fromTimeline[0]?.cells.turns === '4', String(fromTimeline[0]?.cells.turns))
+  check('步数从 contextTimeline 兜底', fromTimeline[0]?.cells.steps === '11', String(fromTimeline[0]?.cells.steps))
+
+  // 两个源都在时 sessionStats 优先：它是宿主自己的计数，timeline 是折叠出来的。
+  harness.setProjectionSource((id) => (id === 'sess-m'
+    ? { subagentCatalog: [{ id: 'm4', createdAt: T, mode: 'continuable', name: 't4', label: '两源都有' }] }
+    : id === 'm4'
+      ? {
+          subagentTiming: { settledMs: 500 },
+          sessionStats: { turns: 9, steps: 30 },
+          contextTimeline: { counts: { turns: 4, steps: 11 } },
+        }
+      : undefined))
+  const preferred = harness.readRows('sess-m', T)
+  check('两源都在时 sessionStats 优先（轮数）', preferred[0]?.cells.turns === '9', String(preferred[0]?.cells.turns))
+  check('两源都在时 sessionStats 优先（步数）', preferred[0]?.cells.steps === '30', String(preferred[0]?.cells.steps))
+
+  // 表本身不再收 showDone：口径写在签名上，多传一个参也不该改变行数。
+  harness.setProjectionSource((id) => projections[id])
+  check('多传一个参也不改变行数', harness.readRows('sess-m', T + 1000, false).length === 2,
+    String(harness.readRows('sess-m', T + 1000, false).length))
+
   harness.setProjectionSource(undefined)
 }
 

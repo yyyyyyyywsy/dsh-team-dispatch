@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const root = join(here, '..')
+const root = join(here, '..', '结果', 'dsh-team-dispatch')
 
 const ui = await import(pathToFileURL(join(root, 'src', 'ui.js')).href)
 const protocol = await import(pathToFileURL(join(root, 'src', 'protocol.js')).href)
@@ -162,25 +162,29 @@ console.log('\n== 列宽：九个比例分完内容盒，窄了按「步数→�
       modelCell === undefined ? 'model 不在可见列里' : String(modelCell.px))
   }
 
-  check('640px 九列全在', ui.visibleColumns(640).length === 9, String(ui.visibleColumns(640).length))
-  check('639px 先掉步数', ui.visibleColumns(639).join(',') === 'index,agent,doing,model,spend,duration,cache,turns',
+  check('640px 十列全在', ui.visibleColumns(640).length === 10, String(ui.visibleColumns(640).length))
+  check('639px 先掉步数', ui.visibleColumns(639).join(',') === 'index,agent,state,doing,model,spend,duration,cache,turns',
     ui.visibleColumns(639).join(','))
-  check('599px 再掉轮数', ui.visibleColumns(599).join(',') === 'index,agent,doing,model,spend,duration,cache',
+  check('599px 再掉轮数', ui.visibleColumns(599).join(',') === 'index,agent,state,doing,model,spend,duration,cache',
     ui.visibleColumns(599).join(','))
-  check('559px 再掉缓存命中', ui.visibleColumns(559).join(',') === 'index,agent,doing,model,spend,duration',
+  check('559px 再掉缓存命中', ui.visibleColumns(559).join(',') === 'index,agent,state,doing,model,spend,duration',
     ui.visibleColumns(559).join(','))
-  check('519px 再掉模型', ui.visibleColumns(519).join(',') === 'index,agent,doing,spend,duration',
+  check('519px 再掉模型', ui.visibleColumns(519).join(',') === 'index,agent,state,doing,spend,duration',
     ui.visibleColumns(519).join(','))
-  check('479px 再掉耗时', ui.visibleColumns(479).join(',') === 'index,agent,doing,spend',
+  check('479px 再掉耗时', ui.visibleColumns(479).join(',') === 'index,agent,state,doing,spend',
     ui.visibleColumns(479).join(','))
+  check('439px 最后掉在做什么', ui.visibleColumns(439).join(',') === 'index,agent,state,spend',
+    ui.visibleColumns(439).join(','))
 
-  // 认人认活的那四列任何时候都不能消失，否则一行看不出是谁在做哪件事。
-  const neverDrop = ['index', 'agent', 'doing', 'spend']
-  for (const width of [640, 600, 560, 520, 480, 400, 320, 200]) {
+  // 认人认活的那三列任何时候都不能消失，否则一行看不出是谁在做哪件事。
+  // 「在做什么」保到 440px 为止：再窄下去它只剩三四个字，截断后比没有更误导。
+  const neverDrop = ['index', 'agent', 'spend']
+  for (const width of [640, 600, 560, 520, 480, 440, 400, 320, 200]) {
     const visible = ui.visibleColumns(width)
-    check(`${width}px 编号/子智能体/在做什么/花费仍在`,
+    check(`${width}px 编号/子智能体/花费仍在`,
       neverDrop.every((column) => visible.includes(column)), visible.join(','))
   }
+  check('440px 在做什么还在', ui.visibleColumns(440).includes('doing'), ui.visibleColumns(440).join(','))
 
   // 模板必须是 px 轨道。百分比轨道叠加 gap 会让九列总和超出容器，最右边那列被裁掉。
   for (const width of [720, 680, 640, 599, 559, 519, 479]) {
@@ -314,11 +318,14 @@ console.log('\n== 一行九格：顺序固定，字段缺失显示「—」 ==')
     now: 10000,
     prices: PRICES_FOR_TEST,
   })
-  check('九格齐', Object.keys(cells).length === 9, String(Object.keys(cells).length))
+  check('十格齐', Object.keys(cells).length === 10, String(Object.keys(cells).length))
   check('列序固定', Object.keys(cells).join(',') === ui.COLUMNS.join(','), Object.keys(cells).join(','))
   check('编号', cells.index === '1')
   check('在做什么', cells.doing === '取证 header overflow')
   check('子智能体', cells.agent === 't1')
+  check('状态：收工的写字典键', cells.state === 'state.settled', cells.state)
+  const runningCells = ui.rowCells({ index: 1, agent: 't1', doing: '', running: true, now: 1 })
+  check('状态：在跑的写字典键', runningCells.state === 'state.running', runningCells.state)
   check('模型原样显示', cells.model === 'deepseek-v4.1-flash', cells.model)
   check('轮数取 last.turn', cells.turns === '3', cells.turns)
   check('步数取 last.step', cells.steps === '7', cells.steps)
