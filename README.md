@@ -27,7 +27,7 @@
 零依赖，只用 Node 内置模块（`node:fs` / `node:path` / `node:os` / `node:crypto`），不联网。
 ## 界面长什么样
 
-`screenshots/` 里的图都是 `test/render-fixtures.mjs` 渲染出来的：它用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成静态 HTML，再由 `test/shoot.py` 截图。夹具的字典直接取 `client.js` 导出的那一份，不手抄——所以图里的文案不会落后于代码。
+`screenshots/` 里的图都是 `工具/render-fixtures.mjs` 渲染出来的：它用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成静态 HTML，再由 `工具/shoot.py` 截图。夹具的字典直接取 `client.js` 导出的那一份，不手抄——所以图里的文案不会落后于代码。
 
 | 图 | 内容 |
 |---|---|
@@ -37,7 +37,7 @@
 | `view-tab.png` | 顶栏台账：上下两块（子智能体十列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
 | `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
 
-重新生成：`node test/render-fixtures.mjs && python test/shoot.py`（第二句要 python 版 playwright + chromium）。
+重新生成：`TD_SHOT_DIR=screenshots node 工具/render-fixtures.mjs && TD_SHOT_DIR=screenshots python 工具/shoot.py`（第二句要 python 版 playwright + chromium；不设 `TD_SHOT_DIR` 时默认写 `中间产物/截图`）。
 
 ## 怎么装
 
@@ -174,7 +174,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 
 ## 冒烟测试
 
-不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置，包内同名文件在 `test/`，两边跑的是同一份脚本。
+不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置；这五份脚本只在工作区有一份，不进 npm 包。
 
 ```bash
 node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
@@ -183,50 +183,49 @@ node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；�
 node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
 ```
 
-实测（`node <文件>` 直接取末行汇总，两种布局各跑一遍）：
+实测（`node <文件>` 直接取末行汇总）：
 
-| 文件 | 包内 `test/` | 工作区 `工具/` |
-|---|---|---|
-| `smoke.mjs` | 153 通过 0 失败 | 153 通过 0 失败 |
-| `ui-selftest.mjs` | 249 通过 0 失败 | 249 通过 0 失败 |
-| `client-residue.mjs` | 76 通过 0 失败 | 76 通过 0 失败 |
-| `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
-| `render-fixtures.mjs` | EXIT=0 | EXIT=0 |
+| 文件 | 实测 |
+|---|---|
+| `smoke.mjs` | 153 通过 0 失败 |
+| `ui-selftest.mjs` | 249 通过 0 失败 |
+| `client-residue.mjs` | 76 通过 0 失败 |
+| `verify-injection.mjs` | 27 通过 0 失败 |
+| `render-fixtures.mjs` | EXIT=0 |
 
-两列同数，合计各 **505 项，0 失败**（153 + 249 + 76 + 27）。脚本不写死项目目录结构：从自己
+合计 **505 项，0 失败**（153 + 249 + 76 + 27）。脚本不写死项目目录结构：从自己
 所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
-（工作区里插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层。包内直接命中包根，
-工作区扫到 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
+（插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
+`结果/dsh-team-dispatch/`，定位逻辑只此一份。
 
-仓库里这五份脚本各存两份（`工具/` 与 `test/`）：`package.json` 的 `files` 要把它们装进包，
-所以 `test/` 那份是发布用的；上面的命令写的是工作区那份。两份内容逐字节相同（`cmp` 五份
-SAME），但不再需要「改完工作区版再替换路径行同步过去」这个手工步骤——一份脚本两种布局
-都能跑。验证方式就是上表：同一份文件在两种布局下各跑一遍，末行数字对得上。
+这五份脚本只有一份，在 `工具/`，不进 npm 包（`files` 里没有 `工具/`）。早先为了随包发布，
+在包内另存过一份逐字节相同的副本，那个副本目录已经删掉，`工具/sync-tests.py` 也随之废弃。
+脚本本身不写死项目目录结构，从自己所在位置向上找插件根，所以换个位置也照样能跑。
 
-`工具/` 下另有五个 `.mjs` 只在工作区，不进包——`files` 里本来就没有 `工具/`：
+`工具/` 下另有五个 `.mjs` 同样只在工作区，不进包：
 
 - `prove-injection.mjs`：把插件挂到假 ctx 上，逐项打出注入文本随开关的变化。跟 `verify-injection.mjs` 的分工是前者只打印、后者做断言，所以它不上表。
 - `dump-presence.mjs` / `dump-presence2.mjs`：打出六种由头的实际正文。前一份管 `turn`、`settings`、`user`，后一份先走一次 `subagent` 的 `post-execute` 记下「有结果回来了」，才看得到 `reply`，再靠改 `sessions` 里的派发开关触发 `open` / `close`。
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
 
-这五个不参与上表那 505 项的统计，也不在 21 份清单里。
+这五个不参与上表那 505 项的统计，也不在 15 份清单里。
 
-`shoot.py` 是第六个两侧都有的文件，但它不是 JS 测试，不在这张表里：工作区那份在 `工具/` 旁边找
-`中间产物/截图`，包内那份在 `test/` 旁边找 `screenshots/`，两侧内容不同，各自对应自己的布局。
+`shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
+没设时取 `工具/` 旁边的 `中间产物/截图`。
 
-`npm pack` 出来的包是 21 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
-`index.js`、`package.json`、`scripts/` 2 份、`src/` 7 份、`test/` 6 份（五份 `.mjs` 加 `shoot.py`）。
+`npm pack` 出来的包是 15 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
+`index.js`、`package.json`、`scripts/` 2 份、`src/` 7 份。
 
-`render-fixtures.mjs` 的截图目录由 `TD_SHOT_DIR` 指定；没设时，工作区仍写 `中间产物/截图`
-（目录存在时），包内落到系统临时目录，不往 `node_modules` 里造文件。
+`render-fixtures.mjs` 的截图目录由 `TD_SHOT_DIR` 指定；没设时写 `中间产物/截图`
+（目录存在时），否则落到系统临时目录，不往 `node_modules` 里造文件。
 
 `verify-real` 不在表里，也不随仓库发布：它核对的是已安装副本的花名册真落盘与备份 sha256，
-路径写死到本机安装目录，所以只有工作区 `工具/` 那一份，`test/` 里没有副本，包内也没有。
+路径写死到本机安装目录，所以只有工作区 `工具/` 那一份，包内没有。
 本机实跑 15 通过 0 失败。
 
 界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：
-`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML
+`工具/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML
 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案
 不会落后于代码。
 
