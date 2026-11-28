@@ -174,29 +174,52 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 
 ## 冒烟测试
 
-不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。
+不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置，包内同名文件在 `test/`，两边跑的是同一份脚本。
 
 ```bash
-node test/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
-node test/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
-node test/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
-node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
+node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
+node 工具/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
+node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
+node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
 ```
 
-实测（`node <文件>` 直接取末行汇总）：
+实测（`node <文件>` 直接取末行汇总，两种布局各跑一遍）：
 
-| 文件 | 打包副本 `test/` | 工作区 `工具/` |
+| 文件 | 包内 `test/` | 工作区 `工具/` |
 |---|---|---|
-| `smoke.mjs` | 151 通过 0 失败 | 151 通过 0 失败 |
-| `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
-| `client-residue.mjs` | 67 通过 0 失败 | 67 通过 0 失败 |
+| `smoke.mjs` | 153 通过 0 失败 | 153 通过 0 失败 |
+| `ui-selftest.mjs` | 249 通过 0 失败 | 249 通过 0 失败 |
+| `client-residue.mjs` | 76 通过 0 失败 | 76 通过 0 失败 |
 | `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
-| `verify-real.mjs` | 不在包内（要装好的 DSH） | 15 通过 0 失败 |
-| `render-fixtures.mjs` | 5 个 HTML，EXIT=0 | 5 个 HTML + 5 张 PNG，EXIT=0 |
+| `render-fixtures.mjs` | EXIT=0 | EXIT=0 |
 
-两列同数：包内副本是「以工作区版为内容源、只替换路径行」同步过来的，没删断言也没放宽条件。合计 **504 项，0 失败**（151 + 244 + 67 + 27 + 15）。以前这两列会不一致，原因是包内副本落后——`test/smoke.mjs` 还按 `notices[0]` 取催收、`verify-injection.mjs` 还没有 presence 那几组断言；现在改成每次改完 `工具/` 就同步一次，别再让它们分叉。
+两列同数，合计各 **505 项，0 失败**（153 + 249 + 76 + 27）。脚本不写死项目目录结构：从自己
+所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
+（工作区里插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层。包内直接命中包根，
+工作区扫到 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
 
-另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
+仓库里这五份脚本各存两份（`工具/` 与 `test/`）：`package.json` 的 `files` 要把它们装进包，
+所以 `test/` 那份是发布用的；上面的命令写的是工作区那份。两份内容逐字节相同（`cmp` 五份
+SAME），但不再需要「改完工作区版再替换路径行同步过去」这个手工步骤——一份脚本两种布局
+都能跑。验证方式就是上表：同一份文件在两种布局下各跑一遍，末行数字对得上。
+
+`shoot.py` 是第六个同名文件，但它不是 JS 测试，不在这张表里：工作区那份在 `工具/` 旁边找
+`中间产物/截图`，包内那份在 `test/` 旁边找 `screenshots/`，两侧内容不同，各自对应自己的布局。
+
+`npm pack` 出来的包是 21 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
+`index.js`、`package.json`、`scripts/` 2 份、`src/` 7 份、`test/` 6 份（五份 `.mjs` 加 `shoot.py`）。
+
+`render-fixtures.mjs` 的截图目录由 `TD_SHOT_DIR` 指定；没设时，工作区仍写 `中间产物/截图`
+（目录存在时），包内落到系统临时目录，不往 `node_modules` 里造文件。
+
+`verify-real` 不在表里，也不随仓库发布：它核对的是已安装副本的花名册真落盘与备份 sha256，
+路径写死到本机安装目录，所以只有工作区 `工具/` 那一份，`test/` 里没有副本，包内也没有。
+本机实跑 15 通过 0 失败。
+
+界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：
+`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML
+再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案
+不会落后于代码。
 
 ## 注入进去的那段话
 

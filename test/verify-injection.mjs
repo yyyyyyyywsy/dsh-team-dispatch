@@ -11,11 +11,37 @@
 
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const PLUGIN = join(HERE, '..')
+// 包内 test/.. 就在祖先链上；工作区 工具/../结果/<pkg> 不在，往上没命中就往下扫两层
+function findPluginRoot (start) {
+  const isRoot = (d) => {
+    try { return JSON.parse(readFileSync(join(d, 'package.json'), 'utf8')).name === 'dsh-team-dispatch' } catch { return false }
+  }
+  for (let d = start; ; d = dirname(d)) {
+    if (isRoot(d)) return d
+    if (dirname(d) === d) break
+  }
+  const scan = (dir, depth) => {
+    if (depth === 0) return null
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name.startsWith('.')) continue
+      const child = join(dir, e.name)
+      if (isRoot(child)) return child
+      const hit = scan(child, depth - 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  const found = scan(join(start, '..'), 2)
+  if (found) return found
+  throw new Error(`找不到 dsh-team-dispatch 的 package.json：${start} 往上和往下两层都没探到`)
+}
+const PLUGIN = findPluginRoot(HERE)
 
 const { apply } = await import(`file:///${PLUGIN.replace(/\\/g, '/')}/index.js`)
 

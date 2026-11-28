@@ -9,12 +9,38 @@
  * 运行：node 工具/ui-selftest.mjs
  */
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const root = join(here, '..', '结果', 'dsh-team-dispatch')
+// 包内 test/.. 就在祖先链上；工作区 工具/../结果/<pkg> 不在，往上没命中就往下扫两层
+function findPluginRoot (start) {
+  const isRoot = (d) => {
+    try { return JSON.parse(readFileSync(join(d, 'package.json'), 'utf8')).name === 'dsh-team-dispatch' } catch { return false }
+  }
+  for (let d = start; ; d = dirname(d)) {
+    if (isRoot(d)) return d
+    if (dirname(d) === d) break
+  }
+  const scan = (dir, depth) => {
+    if (depth === 0) return null
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name.startsWith('.')) continue
+      const child = join(dir, e.name)
+      if (isRoot(child)) return child
+      const hit = scan(child, depth - 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  const found = scan(join(start, '..'), 2)
+  if (found) return found
+  throw new Error(`找不到 dsh-team-dispatch 的 package.json：${start} 往上和往下两层都没探到`)
+}
+const root = findPluginRoot(here)
 
 const ui = await import(pathToFileURL(join(root, 'src', 'ui.js')).href)
 const protocol = await import(pathToFileURL(join(root, 'src', 'protocol.js')).href)

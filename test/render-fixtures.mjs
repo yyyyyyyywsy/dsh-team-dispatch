@@ -12,14 +12,42 @@
  * 运行：node 工具/render-fixtures.mjs
  */
 
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { FORM_FIELDS } from '../src/config.js'
+// 包内 test/.. 就在祖先链上；工作区 工具/../结果/<pkg> 不在，往上没命中就往下扫两层
+function findPluginRoot (start) {
+  const isRoot = (d) => {
+    try { return JSON.parse(readFileSync(join(d, 'package.json'), 'utf8')).name === 'dsh-team-dispatch' } catch { return false }
+  }
+  for (let d = start; ; d = dirname(d)) {
+    if (isRoot(d)) return d
+    if (dirname(d) === d) break
+  }
+  const scan = (dir, depth) => {
+    if (depth === 0) return null
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name.startsWith('.')) continue
+      const child = join(dir, e.name)
+      if (isRoot(child)) return child
+      const hit = scan(child, depth - 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  const found = scan(join(start, '..'), 2)
+  if (found) return found
+  throw new Error(`找不到 dsh-team-dispatch 的 package.json：${start} 往上和往下两层都没探到`)
+}
 
 const here = dirname(fileURLToPath(import.meta.url))
-const root = join(here, '..')
-const out = join(here, '..', 'screenshots')
+const root = findPluginRoot(here)
+const { FORM_FIELDS } = await import(`file:///${root.replace(/\\/g, '/')}/src/config.js`)
+// 工作区默认写 中间产物/截图；包内没这个兄弟目录，落系统 temp，别往 node_modules 里造垃圾
+const out = process.env.TD_SHOT_DIR || (existsSync(join(here, '..', '中间产物')) ? join(here, '..', '中间产物', '截图') : join(tmpdir(), 'dsh-team-dispatch-shots'))
 mkdirSync(out, { recursive: true })
 
 // ------------------------------------------------------------------ mini react
@@ -499,7 +527,7 @@ function noteModelColumn (html) {
   }
   // 表头在、单元格全空，说明 readRows 没把 child.model 交给 rowCells。
   if (!html.includes('deepseek-v4.1-flash')) {
-    missing.push('模型列没有值：投影里缺 modelSelection，九列里 model 一律渲染成「—」')
+    missing.push('模型列没有值：投影里缺 modelSelection，十列里 model 一律渲染成「—」')
   }
 }
 
@@ -514,6 +542,24 @@ function noteModelColumn (html) {
  *   在跑 + 没花名册行 → 冻结的 label
  *   收工（无论有没有花名册行）→ 破折号
  */
+/**
+ * 状态列：在跑与收工必须画成两个不同的词。
+ *
+ * 这一列存在的理由就是用户那句「可以再补一个状态进到ui 显示是否运行」——
+ * 如果两态渲染成同一个词，或者字典键没接上（图里出现 `state.running` 这种
+ * 裸键），这一列等于没有。所以两态各断言一次，缺一不可。
+ */
+function noteStateColumn (html) {
+  const running = t('state.running')
+  const settled = t('state.settled')
+  if (!html.includes(`>${running}<`)) {
+    missing.push(`状态列没有「${running}」：t1/t3 在跑，图里应该出现这个词`)
+  }
+  if (!html.includes(`>${settled}<`)) {
+    missing.push(`状态列没有「${settled}」：t2 已收工，图里应该出现这个词`)
+  }
+}
+
 function noteTaskColumn (html) {
   const fromRoster = '重放 93647d97 的请求头，定位 overflow 触发点'
   const frozenOverridden = '取证 header overflow 与请求头重放路径'
@@ -739,11 +785,27 @@ async function shoot (name, html, width, height, fullPage = true) {
     <div style="width:${width}px;border:1px solid var(--dsh-border);border-radius:8px;overflow:hidden">${html}</div></div>`
   const body = `<div class="stage">
     ${block('空状态 · 720px（只有一行文案，没有表头）', empty, 720)}
-    ${block('三条横条 · 720px（九列全在，含模型列）', wide, 720)}
-    ${block('三条横条 · 680px（九列全在，列宽收窄）', mid, 680)}
-    ${block('三条横条 · 640px（九列全在，最窄档）', narrow, 640)}
+    ${block('三条横条 · 720px（十列全在，含模型列）', wide, 720)}
+    ${block('三条横条 · 680px（十列全在，列宽收窄）', mid, 680)}
+    ${block('三条横条 · 640px（十列全在，最窄档）', narrow, 640)}
   </div>`
+  // 两张表两种口径：上面那张列全部子代理，下面那张才受「显示已完成」筛。
+  // 关掉开关再渲染一次，收工的行必须还在 —— 这是 0.4.7 做反了的那条。
+  const doneOff = await render(harness.DispatchView, { t, remote: fakeRemote({ ...DEFAULTS, showCompletedInPanel: false }), sessionId: 'session-fixture', width: 720 })
+  const settledLabel = t('state.settled')
+  if (!doneOff.includes(`>${settledLabel}<`)) {
+    missing.push('「显示已完成」关掉之后收工的行消失了：它只该筛下面的任务板，不该筛子智能体表')
+  }
+  // 行数比文案可靠：收工行的「在做什么」按设计就是破折号，label 不该出现。
+  // 三条子代理关掉开关之后仍应是三行（0.4.7 那版只剩两行）。
+  const countRows = (html) => (html.match(/class="td-row"/g) ?? []).length
+  const rowsOff = countRows(doneOff)
+  if (rowsOff !== 3) {
+    missing.push(`「显示已完成」关掉之后子智能体表只剩 ${rowsOff} 行，应该是 3 行：收工的代理也要在表里`)
+  }
+
   noteModelColumn(wide)
+  noteStateColumn(wide)
   noteTaskColumn(wide)
   await shoot('view-tab', page(body, '.td-view{height:auto}.td-view__body{overflow:visible}'), 800, 1100)
 }

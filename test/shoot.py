@@ -7,7 +7,7 @@ import sys
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHOTS = os.path.join(os.path.dirname(HERE), "screenshots")
+SHOTS = os.environ.get('TD_SHOT_DIR') or os.path.join(os.path.dirname(HERE), 'screenshots')
 
 
 def main():

@@ -16,7 +16,33 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const CLIENT = path.join(HERE, '..', '结果', 'dsh-team-dispatch', 'client.js')
+// 包内 test/.. 就在祖先链上；工作区 工具/../结果/<pkg> 不在，往上没命中就往下扫两层
+function findPluginRoot (start) {
+  const isRoot = (d) => {
+    try { return JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')).name === 'dsh-team-dispatch' } catch { return false }
+  }
+  for (let d = start; ; d = path.dirname(d)) {
+    if (isRoot(d)) return d
+    if (path.dirname(d) === d) break
+  }
+  const scan = (dir, depth) => {
+    if (depth === 0) return null
+    let entries = []
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return null }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name === 'node_modules' || e.name.startsWith('.')) continue
+      const child = path.join(dir, e.name)
+      if (isRoot(child)) return child
+      const hit = scan(child, depth - 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  const found = scan(path.join(start, '..'), 2)
+  if (found) return found
+  throw new Error(`找不到 dsh-team-dispatch 的 package.json：${start} 往上和往下两层都没探到`)
+}
+const CLIENT = path.join(findPluginRoot(HERE), 'client.js')
 
 let passed = 0
 let failed = 0
