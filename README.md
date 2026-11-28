@@ -154,11 +154,10 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 node test/smoke.mjs            # 110 项：三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、状态重放、配置归一、台账字段
 node test/ui-selftest.mjs      # 244 项：九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
 node test/client-residue.mjs   # 49 项：enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
-node test/verify-real.mjs      # 15 项：花名册 append 真落盘、备份 sha256 比对、催收上限
 node test/verify-injection.mjs # 10 项：子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效
 ```
 
-四条命令当前全部 0 失败。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
+四条命令共 413 项，当前全部 0 失败（干净 clone 复跑过）。另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
 
 ## 注入进去的那段话
 
