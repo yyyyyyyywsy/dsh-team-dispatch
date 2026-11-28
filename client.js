@@ -89,6 +89,8 @@ window.__ModuleLoader__.load({
       'panel.subjectDesc': '不要用 t1/t2 这类编号当名字',
       'panel.resume': '子代理中断后先救它',
       'panel.resumeDesc': '出错中断先发消息让它继续，不开则由你接手',
+      'panel.followModel': '跟随主对话换模型',
+      'panel.followModelDesc': '打开后主对话换模型，新派的子代理也跟着换；关掉则用固定模型',
       'panel.detail': '进入详细设置',
       'promo.star': '点个 Star ⭐',
       'promo.issue': '遇到问题？提 issue ↗',
@@ -151,6 +153,8 @@ window.__ModuleLoader__.load({
       'field.reusePolicy.desc': '复用已有的子代理，还是每次都新开一个。',
       'field.reusePolicy.reuse': '优先复用已有的子代理',
       'field.reusePolicy.new': '始终新派子代理',
+      'field.followMainModel': '跟随主对话换模型',
+      'field.followMainModel.desc': '打开后主对话换模型，新派的子代理也跟着换；关掉则用固定模型。',
       'field.subagentModel': '子代理默认模型',
       'field.subagentModel.desc': '选项来自 DSH 的模型注册表；选了就写进 prompt 与台账。',
       'field.subagentReasoning': '子代理默认推理强度',
@@ -220,6 +224,8 @@ window.__ModuleLoader__.load({
       'panel.subjectDesc': 'No t1/t2 style labels',
       'panel.resume': 'Rescue a stopped subagent',
       'panel.resumeDesc': 'Message it to carry on, or take the work back yourself',
+      'panel.followModel': 'Follow the main model',
+      'panel.followModelDesc': 'When on, a newly dispatched subagent uses whatever model the main conversation switched to; when off it keeps the fixed one',
       'panel.detail': 'Open the full settings',
       'promo.star': 'Star the repo ⭐',
       'promo.issue': 'Something wrong? File an issue ↗',
@@ -282,6 +288,8 @@ window.__ModuleLoader__.load({
       'field.reusePolicy.desc': 'Reuse an existing subagent, or always start a new one.',
       'field.reusePolicy.reuse': 'Reuse an existing subagent',
       'field.reusePolicy.new': 'Always spawn a new subagent',
+      'field.followMainModel': 'Follow the main model',
+      'field.followMainModel.desc': 'When on, a newly dispatched subagent uses whatever model the main conversation switched to; when off it keeps the fixed one.',
       'field.subagentModel': 'Default subagent model',
       'field.subagentModel.desc': 'Options come from the DSH model registry; a value is recorded as an expectation.',
       'field.subagentReasoning': 'Default subagent reasoning effort',
@@ -627,7 +635,7 @@ window.__ModuleLoader__.load({
         // Every switch the shortcut panel writes has to survive this list. A key
         // missing here is a row that looks live, accepts the click, and does
         // nothing — the write goes out and the sanitiser drops it on the floor.
-        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject']) {
+        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel']) {
           if (typeof entry[key] === 'boolean') clean[key] = entry[key]
         }
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
@@ -1372,6 +1380,8 @@ window.__ModuleLoader__.load({
       const goal = typeof own.subagentGoalMode === 'boolean' ? own.subagentGoalMode : value.subagentGoalMode === true
       const subject = typeof own.meaningfulSubject === 'boolean' ? own.meaningfulSubject : value.meaningfulSubject !== false
       const resume = typeof own.resumeInterrupted === 'boolean' ? own.resumeInterrupted : value.resumeInterrupted !== false
+      // 默认开：没写过的会话跟着主对话走，只有明确关掉才用固定模型。
+      const followModel = typeof own.followMainModel === 'boolean' ? own.followMainModel : value.followMainModel !== false
 
       const mark = (on) => react.createElement(
         'span',
@@ -1452,6 +1462,7 @@ window.__ModuleLoader__.load({
         ], (next) => setOwn({ dispatchMode: next }), canWrite),
         item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setOwn({ autoPurgeCompleted: !purge }), canWrite),
         item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setOwn({ resumeInterrupted: !resume }), canWrite),
+        item('followModel', 'panel.followModel', 'panel.followModelDesc', followModel, () => setOwn({ followMainModel: !followModel }), canWrite),
         item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setOwn({ subagentGoalMode: !goal }), canWrite),
         item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setOwn({ meaningfulSubject: !subject }), canWrite),
         ...(store.writeError !== ''
@@ -1804,11 +1815,23 @@ window.__ModuleLoader__.load({
             ? child.label
             : id.slice(0, 8)
         const task = typeof child.label === 'string' && child.label !== '' ? child.label : name
+        // Whether it is still working. The catalog row does not carry this and
+        // the snapshot has no bare `running` key, so the honest signal is
+        // subagentTiming.active: an open turn exists only while the child is
+        // running, and a child that has settled keeps just `settledMs`.
+        const running = Boolean(timing !== undefined && typeof timing === 'object' && timing.active !== undefined)
+        // What it is doing right now. A roster row records what this agent did
+        // *last time*, and it stays there after the agent reports back — so a
+        // settled agent carrying its final entry reads as if that job were still
+        // open, which is the task board's job to show, not this table's. Only a
+        // running agent gets the roster line; a settled one gets an empty string
+        // and textOrDash draws it as an em dash.
+        //
         // A reused agent keeps its creation label forever, because the host
         // freezes it and offers no rename. The roster row written when it was last
         // dispatched is the only thing that moves, so it wins when one belongs to
         // this agent — see rosterDoing for why a bare name lookup is not enough.
-        const doing = rosterDoing(name, child.createdAt) ?? task
+        const doing = running === true ? (rosterDoing(name, child.createdAt) ?? task) : ''
         // What this agent is actually running on. `next` is the pending selection
         // and falls back to the last used one inside the projection's own view, so
         // reading `next` first is what the host itself does.
@@ -1818,11 +1841,6 @@ window.__ModuleLoader__.load({
         const model = selection && typeof selection.model === 'string' && selection.model !== ''
           ? selection.model
           : undefined
-        // Whether it is still working. The catalog row does not carry this and
-        // the snapshot has no bare `running` key, so the honest signal is
-        // subagentTiming.active: an open turn exists only while the child is
-        // running, and a child that has settled keeps just `settledMs`.
-        const running = Boolean(timing !== undefined && typeof timing === 'object' && timing.active !== undefined)
         if (!running && showDone === false) continue
         const cells = rowCells({
           index: rows.length + 1,
@@ -2203,6 +2221,9 @@ window.__ModuleLoader__.load({
             choice('reusePolicy', policy, ['reuse', 'new'], 'field.reusePolicy')),
         ], 'group.policy.desc'),
         group('group.runtime', [
+          // 这一条是下面那个模型字段的前提：跟着主对话走的时候，固定模型只是个兜底。
+          react.createElement(Field, { key: 'followMainModel', t, name: 'followMainModel' },
+            toggle('followMainModel', value.followMainModel)),
           react.createElement(Field, { key: 'subagentModel', t, name: 'subagentModel' },
             modelSelect('subagentModel', value.subagentModel)),
           react.createElement(Field, { key: 'subagentReasoning', t, name: 'subagentReasoning' },

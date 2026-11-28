@@ -194,6 +194,17 @@ console.log('\n== 注入内容随选项变化（用户 m05041 / m05104） ==')
   check('救它的规则指明了 send_message 与接手时机',
     rescue.includes('send_message') && rescue.includes('主对话接手'))
 
+  // followMainModel: 开=跟着主对话换，关=钉在固定模型上。两段必须互斥——
+  // 两段同时出现等于没选，模型只会挑最后读到的那句。
+  const follows = at({ followMainModel: true })
+  const pinned = at({ followMainModel: false })
+  check('followMainModel=true → 写「模型跟随主对话」',
+    follows.includes('## 模型跟随主对话') && !follows.includes('## 模型不跟随主对话'))
+  check('followMainModel=false → 写「模型不跟随主对话」',
+    pinned.includes('## 模型不跟随主对话') && !pinned.includes('## 模型跟随主对话'))
+  check('跟随的规则说清了在跑的不换',
+    follows.includes('已经在跑的子代理不换'))
+
   // The kill switch still wins over everything above.
   const off = at({ enabled: false })
   check('enabled=false → 注入空串', off === '', JSON.stringify(off.slice(0, 40)))
@@ -596,6 +607,43 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   check('dispatchOn:false 时三条催办一条都不发',
     offNotices.filter((m) => m?.source?.summary !== (offNotices[0]?.source?.summary ?? '')).length === 0,
     String(offNotices.length))
+
+  // 派发开关翻转：settingsSig 的第一位就是 dispatch，所以改 sessions 里那一格
+  // 既算「设置变了」，又要换成 open/close 的专用开场白。
+  // 同样只 apply 一次，之后改被闭包引用的那个对象——再 apply 会叠出第二套钩子。
+  const gateHolder = fakeContext()
+  const gateSid = 'sess-presence-gate'
+  const gateCfg = {
+    ...config,
+    metricsPath: join(dir, 'm-presence-gate.jsonl'),
+    rosterPath: join(dir, 'roster-presence-gate.md'),
+    sessions: JSON.stringify({ [gateSid]: { dispatchOn: false } }),
+  }
+  apply(gateHolder.ctx, gateCfg)
+  const gateMsgs = [userMsg('开工')]
+  const gateBoot = (step) => gateHolder.ctx.run('agent/pre-step',
+    { agent: { id: gateSid }, messages: gateMsgs, step }, async () => ({ kind: 'enter', messages: gateMsgs }))
+  // 第一轮走 turn，顺手把 presenceDispatch 钉成 false、presenceSettings 钉成签名。
+  await gateBoot(1)
+  gateCfg.sessions = JSON.stringify({ [gateSid]: { dispatchOn: true } })
+  const opened = presences(await gateBoot(1))
+  check('打开派发：summary 走「派发已打开 · 协议已注入」',
+    opened.length === 1 && String(opened[0]?.source?.summary ?? '').startsWith('派发已打开 · 协议已注入'),
+    String(opened[0]?.source?.summary ?? ''))
+  check('打开派发：正文说的是「协议从现在起注入」',
+    String(opened[0]?.content?.[0]?.text ?? '').includes('协议从现在起注入'),
+    String(opened[0]?.content?.[0]?.text ?? '').slice(0, 80))
+  // 关掉时 dispatch 为 false，presenceNotice 统一换成「未注入」那句（HEAD.close
+  // 在 index.js:317 被这个分支盖掉），所以这里按 kind 取那条，再由台账 reason 证明
+  // 走的是 close 由头而不是 turn。
+  gateCfg.sessions = JSON.stringify({ [gateSid]: { dispatchOn: false } })
+  const closedDecision = await gateBoot(1)
+  const closed = (closedDecision.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch')
+  const gateReasons = readFileSync(join(dir, 'm-presence-gate.jsonl'), 'utf8').trim().split('\n')
+    .map((line) => JSON.parse(line)).filter((line) => line.code === CODE.PRESENCE).map((line) => line.reason)
+  check('再关掉派发：presence 仍有一条，台账 reason 记的是 close',
+    closed.length === 1 && gateReasons.at(-1) === 'close',
+    `${closed.length} / ${JSON.stringify(gateReasons)}`)
 
   // 排序：同一轮既有催收又有 presence 时，催收必须在前面。
   const orderHolder = fakeContext()

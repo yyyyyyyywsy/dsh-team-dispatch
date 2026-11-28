@@ -148,6 +148,9 @@ function loadConfigSchema () {
         '会话级覆盖（插件自动维护，请勿手动编辑）/ Per-session overrides: {"sessionId":{"dispatchOn":true,"dispatchMode":"A"}}。派发开关与模式写这里，所以刷新或重开都记得。',
       ),
       // ---- group 2: subagent runtime -----------------------------------
+      followMainModel: z.boolean().default(DEFAULTS.followMainModel).volatile().description(
+        '跟随主对话换模型 / Follow the main conversation model: 打开后主对话换了模型，新派的子代理也用它；关掉则钉在下面那个固定模型上。',
+      ),
       subagentModel: z.string().default(MODEL_FOLLOW).volatile().description(
         '子代理默认模型 / Default subagent model. `same` 表示跟随主对话；具体值只能作为期望值写进 prompt 与台账（宿主在 tools/pre-execute 之前就深冻结了参数）。',
       ),
@@ -314,9 +317,15 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn') {
     open: '派发已打开 · 协议已注入',
     close: '派发已关 · 协议不注入',
   }
+  // `HEAD.close` was unreachable: the ternary short-circuits the whole table
+  // whenever dispatch is false, so the one reason that only happens while off
+  // never got to name itself. Off for a different reason (a fresh conversation
+  // that started off) still reads as plain "not injected".
   const summary = dispatch
     ? `${HEAD[why] ?? HEAD.turn} · ${tail}`
-    : '调度协议未注入 · 本会话派发关着'
+    : why === 'close'
+      ? `${HEAD.close} · 本会话派发关着`
+      : '调度协议未注入 · 本会话派发关着'
   return createNoticeMessage(text, summary)
 }
 
@@ -482,6 +491,7 @@ export function apply (ctx, rawConfig) {
               model: live.subagentModel,
               reasoning: live.subagentReasoning,
               mode: dispatchModeFor(rawConfig, switchKeyOf(scope)),
+              followMainModel: live.followMainModel,
             })
           } catch {
             return ''
@@ -769,6 +779,7 @@ export function apply (ctx, rawConfig) {
           session: key, turn: snap.turn, event: 'dispatch',
           tool, taskBoard: taskStats(snap).created, owner,
           requestedModel: route.model, requestedReasoning: route.reasoning,
+          followMainModel: live.followMainModel !== false,
           goalMode: live.subagentGoalMode === true,
           meaningfulSubject: live.meaningfulSubject !== false,
           dispatchMode: dispatchModeFor(rawConfig, key),

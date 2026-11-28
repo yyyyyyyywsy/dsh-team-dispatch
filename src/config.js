@@ -73,6 +73,10 @@ export const DEFAULTS = Object.freeze({
   // Group 2 — subagent runtime.
   subagentModel: MODEL_FOLLOW,
   subagentReasoning: MODEL_FOLLOW,
+  // 主对话换模型之后，新派的子代理要不要跟着换。开=完全跟随；关=钉在
+  // subagentModel 上，主对话怎么换都不动。默认开，因为「不写任何模型要求」
+  // 本来就是宿主默认行为，关掉才是那个需要主动选择的例外。
+  followMainModel: true,
   subagentGoalMode: false,
   meaningfulSubject: true,
   maxBlockedPerTurn: 3,
@@ -109,6 +113,7 @@ export const FORM_FIELDS = Object.freeze([
   'defaultDispatchOn',
   'dispatchMode',
   'reusePolicy',
+  'followMainModel',
   'subagentModel',
   'subagentReasoning',
   'subagentGoalMode',
@@ -266,6 +271,7 @@ const STRING_FIELDS = Object.freeze({
 const BOOLEAN_FIELDS = Object.freeze({
   enabled: true,
   defaultDispatchOn: true,
+  followMainModel: true,
   subagentGoalMode: false,
   meaningfulSubject: true,
   litterNudges: true,

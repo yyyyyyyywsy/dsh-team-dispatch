@@ -68,6 +68,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `dispatchMode` | `A` 全部派出去、主代理只做拆解与汇总；`B` 主代理也在板上占一条 owner 任务。写进协议附加段，每次请求重算 | `A` |
 | `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理；`new` 每次都新派。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
 | `sessions` | 会话级覆盖列，形如 `{"会话id":{"dispatchOn":true,"dispatchMode":"A"}}`，由界面两半自动维护，不是手改项 | `''` |
+| `followMainModel` | 主对话换了模型之后，新派的子代理要不要跟着换。开 → 协议里明写「不要在 prompt 里钉死某个模型名」；关 → 钉在 `subagentModel` 上。已经在跑的子代理不换（宿主调用前就冻结了参数） | `true` |
 | `subagentModel` | `same` 跟随主对话；具体值只能作为**要求**写进 prompt 与台账（参数已冻结，插件改不了） | `same` |
 | `subagentReasoning` | 同上，推理强度 | `same` |
 | `subagentGoalMode` | 打开后，每次派发的 prompt 首段必须原样带上目标模式指令（`create_goal` → 按轮推进 → `update_goal`） | `false` |
@@ -184,16 +185,14 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 
 | 文件 | 打包副本 `test/` | 工作区 `工具/` |
 |---|---|---|
-| `smoke.mjs` | 145 通过 0 失败 | 145 通过 0 失败 |
+| `smoke.mjs` | 151 通过 0 失败 | 151 通过 0 失败 |
 | `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
-| `client-residue.mjs` | 64 通过 0 失败 | 64 通过 0 失败 |
+| `client-residue.mjs` | 67 通过 0 失败 | 67 通过 0 失败 |
 | `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
 | `verify-real.mjs` | 不在包内（要装好的 DSH） | 15 通过 0 失败 |
-| `render-fixtures.mjs` | EXIT=0 | EXIT=0 |
-| `verify-real.mjs` | 不随包发布 | 15 通过 0 失败 |
-| `render-fixtures.mjs` | 5 个 HTML + 5 张 PNG，EXIT=0 | 同左 |
+| `render-fixtures.mjs` | 5 个 HTML，EXIT=0 | 5 个 HTML + 5 张 PNG，EXIT=0 |
 
-两列同数：包内副本是「以工作区版为内容源、只替换路径行」同步过来的，没删断言也没放宽条件。合计 **457 项，0 失败**（122 + 244 + 49 + 27 + 15）。以前这两列会不一致，原因是包内副本落后——`test/smoke.mjs` 还按 `notices[0]` 取催收、`verify-injection.mjs` 还没有 presence 那几组断言；现在改成每次改完 `工具/` 就同步一次，别再让它们分叉。
+两列同数：包内副本是「以工作区版为内容源、只替换路径行」同步过来的，没删断言也没放宽条件。合计 **504 项，0 失败**（151 + 244 + 67 + 27 + 15）。以前这两列会不一致，原因是包内副本落后——`test/smoke.mjs` 还按 `notices[0]` 取催收、`verify-injection.mjs` 还没有 presence 那几组断言；现在改成每次改完 `工具/` 就同步一次，别再让它们分叉。
 
 另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
 
@@ -206,6 +205,7 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 | `reusePolicy` | `reuse` → 「## 复用优先」（先 `team_roster` match/list，职责重叠就 `send_message` 唤醒）；`new` → 「## 每次新派」（明说不要去翻花名册找可复用的） |
 | 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
 | `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
+| `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换，已经在跑的不换）；关 → 「## 模型不跟随主对话」（按固定模型来） |
 | `meaningfulSubject` | 开 → 「## 子代理要有名字」（`roster-parse` 这种，不用 `t1`/`t2`/`agent-1`） |
 | `litterNudges` / `redispatchNudge` | 关掉哪一个，就在「## 本会话关掉的提醒」里点名说清，不留含糊 |
 | `maxBlockedPerTurn` | 「## 本会话的上限」写明每轮最多拦几次，以及放行是防死锁、不是许可 |
@@ -286,6 +286,8 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 - **`kind` 必须是 `plugin:<name>`。** 裸 `kind: 'plugin'` 会被会话格式 v4 的编码器拒掉，报 `SessionFormatError: format v4 message requires a producer-owned source kind`；而且它是在落盘事件时抛的、跑在 `agent/pre-step` 处理器之外，表现是整个 turn 失败。
 
 一句话收口：**看不见不等于没注入**——`section` 在 prompt 里，界面不显示；**看得见的那一行来自 pre-step**，是你的收据。两条都要在，插件才算真的在工作。而收据只在开头发一次，就等于「开头是真的，后面全靠记性」——所以它跟着对话走，该重说的时候重说。
+
+`reply` 由头的那段三步动作是 `afterReply` 拼进去的；它只在 `redispatchNudge !== false` 时出现。装配是 `[opening, body, afterReply, gates].join('')`——`afterReply` 夹在配置正文和四条硬门槛之间，关掉时它是空串，拼完看不出接缝。
 
 ## 回滚
 

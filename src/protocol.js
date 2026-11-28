@@ -199,7 +199,7 @@ export function buildProtocolText ({
  * @param {string} [options.target] - the subagent name this applies to.
  * @returns {string}
  */
-export function buildDispatchAddendum ({ goalMode, meaningfulSubject, model, reasoning, target, mode } = {}) {
+export function buildDispatchAddendum ({ goalMode, meaningfulSubject, model, reasoning, target, mode, followMainModel } = {}) {
   const lines = []
   if (mode === 'A' || mode === 'B') {
     lines.push(
@@ -235,6 +235,23 @@ export function buildDispatchAddendum ({ goalMode, meaningfulSubject, model, rea
       '',
       `派发时请使用${who}${route.join('、')}：在 prompt 开头写明这两个要求，并在 subagent 调用里带上对应的 provider/model/reasoning_effort 参数。`,
       '工具层无法改写已冻结的调用参数，所以这一条是要求而不是保证；台账按期望值记录 requestedModel / requestedReasoning。',
+    )
+  }
+  // The follow switch is the one routing rule that has to be said even when no
+  // model is named: "inherit silently" and "inherit only because nobody wrote a
+  // value" look identical in a prompt, and only one of them survives the user
+  // switching the main conversation to another model mid-run.
+  if (followMainModel === true) {
+    lines.push(
+      '',
+      '## 模型跟随主对话',
+      '本会话跟随主对话换模型：主对话换了模型之后，新派的子代理也用它，不要在 prompt 里钉死某个模型名。已经在跑的子代理不换——宿主在调用前就冻结了参数，中途改不了。',
+    )
+  } else if (followMainModel === false) {
+    lines.push(
+      '',
+      '## 模型不跟随主对话',
+      '本会话关掉了跟随：派发时按下面写的固定模型来，主对话自己换模型不影响子代理。',
     )
   }
   return lines.join('\n')

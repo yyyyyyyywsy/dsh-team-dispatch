@@ -504,23 +504,32 @@ function noteModelColumn (html) {
 }
 
 /**
- * 任务列必须跟着花名册走。
+ * 「在做什么」这一列的三种情形，一种都不能混。
+ *
  * 宿主把子代理的 label 在创建时冻结，复用过的代理会一直显示它当初被造出来时的那件活，
- * 所以 readRows 拿花名册的 doing 压过 label。这条断言就是锁住那个优先级：
- * 花名册有行 → 图里必须是 doing；花名册没行 → 才轮到 label。
+ * 所以还在跑的行拿花名册的 doing 压过 label。但花名册那条记录证明的是「上一次干什么」，
+ * 代理收工之后它不会自己消失 —— 一条收工的行挂着最后那件活，读起来就像活还没干完，
+ * 而那是任务板该管的事。所以：
+ *   在跑 + 有花名册行 → 花名册的 doing
+ *   在跑 + 没花名册行 → 冻结的 label
+ *   收工（无论有没有花名册行）→ 破折号
  */
 function noteTaskColumn (html) {
   const fromRoster = '重放 93647d97 的请求头，定位 overflow 触发点'
   const frozenOverridden = '取证 header overflow 与请求头重放路径'
   const frozenFallback = '写 UI 单测并跑通 122 项断言'
+  const settledStaleRoster = '核对九列取值来源，补 usageBuckets 的 inputTokens 分支'
   if (!html.includes(fromRoster)) {
-    missing.push('任务列没读花名册：t1 有花名册行，但图里找不到那行的 doing')
+    missing.push('在跑的行没读花名册：t1 在跑且花名册有行，图里应该出现那行的 doing')
   }
   if (html.includes(frozenOverridden)) {
-    missing.push('任务列还在显示冻结的 label：t1 有花名册行时不该出现创建时的那句话')
+    missing.push('在跑的行还在显示冻结的 label：t1 有花名册行时不该出现创建时的那句话')
   }
   if (!html.includes(frozenFallback)) {
-    missing.push('任务列回落坏了：t3 没有花名册行，应该回落到冻结的 label')
+    missing.push('在跑的行回落坏了：t3 在跑但没花名册行，应该回落到冻结的 label')
+  }
+  if (html.includes(settledStaleRoster)) {
+    missing.push('收工的行还在显示花名册里那条旧活：t2 已经收工，应该只有破折号')
   }
 }
 
@@ -696,6 +705,11 @@ async function shoot (name, html, width, height, fullPage = true) {
   harness.store.now = Date.now()
   // 跑着的那个子代理：active.since 要贴着 now，否则耗时算出来是个几分钟的假数。
   projections['child-c'].subagentTiming.active = { since: harness.store.now - 12000, through: harness.store.now }
+  // t1 也留在跑：它是唯一一个「在跑 + 花名册有行」的样本，noteTaskColumn 靠它证明
+  // 花名册压过冻结 label 这条优先级还成立。t2 故意保持收工 —— 它花名册有行，
+  // 图里必须是破折号，那是「收工的行不挂旧活」的唯一证据。
+  projections['child-a'].subagentTiming.active = { since: harness.store.now - 61000, through: harness.store.now }
+  projections['child-a'].running = true
   // 花名册那列要压过宿主冻结的 label。t1 的 label 是「取证 header overflow 与请求头重放路径」，
   // 这里故意给一行完全不同的 doing —— 图里显示哪一个，就说明 readRows 读的是哪一个。
   // 另外 t3 不给花名册行，用它验证「没有花名册行时回落到冻结的 label」。

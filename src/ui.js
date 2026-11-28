@@ -379,6 +379,7 @@ export function sanitiseChoices (map, limit = 200) {
     const clean = {}
     if (typeof entry.dispatchOn === 'boolean') clean.dispatchOn = entry.dispatchOn
     if (entry.dispatchMode === 'A' || entry.dispatchMode === 'B') clean.dispatchMode = entry.dispatchMode
+    if (typeof entry.followMainModel === 'boolean') clean.followMainModel = entry.followMainModel
     if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
       const agents = {}
       for (const [name, route] of Object.entries(entry.agents)) {

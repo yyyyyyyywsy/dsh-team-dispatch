@@ -342,11 +342,12 @@ async function settle (ms) {
       resumeInterrupted: false,
       subagentGoalMode: true,
       meaningfulSubject: false,
+      followMainModel: false,
       ts: 1,
     },
   })
   const row = clean['chat-1'] ?? {}
-  for (const key of ['reusePolicy', 'autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject']) {
+  for (const key of ['reusePolicy', 'autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel']) {
     check(`白名单放行本会话键 ${key}`, row[key] !== undefined, JSON.stringify(row))
   }
   check('白名单拒掉不合法的 reusePolicy', client.__internals.sanitiseChoices({ 'c': { reusePolicy: 'maybe' } })['c'] === undefined)
@@ -364,14 +365,14 @@ async function settle (ms) {
   const tree = harness.panelNode(t, { }, 'chat-1')
   // 两个下拉走 onChange，四个开关走 onClick；合计六项，少一项就是有行没接上。
   const writable = collect(tree, (node) => typeof node.props.onClick === 'function' || typeof node.props.onChange === 'function')
-  // 构成：2 个下拉（onChange）+ 4 个开关（onClick）+ 1 个「进入详细设置」（onClick）。
-  check('快捷面板有 7 个可写控件（2 下拉 + 4 开关 + 1 入口）', writable.length === 7, `命中 ${writable.length} 个`)
+  // 构成：2 个下拉（onChange）+ 5 个开关（onClick）+ 1 个「进入详细设置」（onClick）。
+  check('快捷面板有 8 个可写控件（2 下拉 + 5 开关 + 1 入口）', writable.length === 8, `命中 ${writable.length} 个`)
   store.value = before
   // 光数控件不够：把某一项改回写共享列，控件还在、数量不变，行为却退化了。
   // 源码里不许再出现写共享列的那条路径。
   const source = fs.readFileSync(CLIENT, 'utf8')
   check('面板里没有写共享列的路径', !source.includes('setShared('), String(source.split('setShared(').length - 1))
-  check('面板里六项都走 setOwn', (source.match(/setOwn\(/g) ?? []).length === 6,
+  check('面板里七项都走 setOwn', (source.match(/setOwn\(/g) ?? []).length === 7,
     String((source.match(/setOwn\(/g) ?? []).length))
 }
 
@@ -473,7 +474,8 @@ async function settle (ms) {
   const T = Date.parse('2026-11-28T10:00:00')
   const projections = {
     'sess-r': { subagentCatalog: [{ id: 'cr', createdAt: T, mode: 'continuable', name: 't1', label: '冻结的 label' }] },
-    cr: { subagentTiming: { settledMs: 1000 } },
+    // 跑着的行才显示花名册那条，所以这里给 active；已收工的分支见下面那组。
+    cr: { subagentTiming: { settledMs: 0, active: { since: T, through: T } } },
   }
   harness.setProjectionSource((id) => projections[id])
   const before = harness.store.roster
@@ -486,21 +488,36 @@ async function settle (ms) {
     ]],
   ])
   const got = harness.readRows('sess-r', Date.now())
-  check('同名代理只认创建之后的登记', got[0]?.cells.doing === '本轮的活：重放请求头', String(got[0]?.cells.doing))
+  check('运行中的行只认创建之后的登记', got[0]?.cells.doing === '本轮的活：重放请求头', String(got[0]?.cells.doing))
 
   // 只有更早的登记时回落冻结 label，而不是把别人的活贴上来。
   harness.store.roster = new Map([
     ['t1', [{ name: 't1', doing: '别的对话的活：量顶栏几何', usedMs: T - 86400000 }]],
   ])
   const fallback = harness.readRows('sess-r', Date.now())
-  check('只有更早登记时回落冻结 label', fallback[0]?.cells.doing === '冻结的 label', String(fallback[0]?.cells.doing))
+  check('运行中只有更早登记时回落冻结 label', fallback[0]?.cells.doing === '冻结的 label', String(fallback[0]?.cells.doing))
 
   // 时间读不出来的行一律不用，宁可回落。
   harness.store.roster = new Map([
     ['t1', [{ name: 't1', doing: '时间不明的活' }]],
   ])
   const unknown = harness.readRows('sess-r', Date.now())
-  check('usedMs 缺失的登记不用', unknown[0]?.cells.doing === '冻结的 label', String(unknown[0]?.cells.doing))
+  check('运行中 usedMs 缺失的登记不用', unknown[0]?.cells.doing === '冻结的 label', String(unknown[0]?.cells.doing))
+
+  // 收工之后花名册那条还挂着，但它记的是「上一次干什么」。表里画出来就会
+  // 被读成「这条活还没完」，而那是任务板该管的事。已收工一律空串，由
+  // textOrDash 画成破折号。
+  harness.store.roster = new Map([
+    ['t1', [{ name: 't1', doing: '已经交差的活', usedMs: T + 3600000 }]],
+  ])
+  harness.setProjectionSource((id) => (id === 'sess-r'
+    ? { subagentCatalog: [{ id: 'cr', createdAt: T, mode: 'continuable', name: 't1', label: '冻结的 label' }] }
+    : id === 'cr'
+      ? { subagentTiming: { settledMs: 1000 } }
+      : undefined))
+  const settled = harness.readRows('sess-r', Date.now())
+  check('已收工的行不显示过去的活', settled[0]?.cells.doing === '—', String(settled[0]?.cells.doing))
+  check('已收工的行 doing 是空串', settled[0]?.doing === '', JSON.stringify(settled[0]?.doing))
 
   harness.store.roster = before
   harness.setProjectionSource(undefined)
