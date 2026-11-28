@@ -64,7 +64,23 @@ function emptySnapshot () {
     // Turn index of the last "protocol is loaded" notice. The protocol lives in
     // the prompt, which leaves no row to look at, so this one notice per turn is
     // the only proof the reader gets that the rules are on.
+    // Not a turn counter any more: the receipt now also fires when the settings
+    // change, when the user speaks, and after a subagent reports back. Three
+    // separate stamps because they answer three different questions and a single
+    // one would make any two of them cancel the third.
     presenceTurn: -1,
+    presenceSettings: '',
+    presenceReply: -1,
+    presenceUserTurn: -1,
+    // What the dispatch switch was when the receipt last fired. A flip is worth
+    // its own sentence: "re-assembled with the new config" reads like a tweak,
+    // while "dispatch is off from now on" is the whole paragraph changing.
+    presenceDispatch: true,
+    // Turn index of the last mid-turn "still nothing dispatched" check. The
+    // protocol is assembled once per request, so a long turn keeps running on
+    // the text it started with; if the plan changed halfway through, nothing
+    // in that text says so. This is the one place that speaks up inside a turn.
+    recheckTurn: -1,
   }
 }
 

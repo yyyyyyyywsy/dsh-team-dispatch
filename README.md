@@ -34,7 +34,7 @@
 | `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
 | `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略与本会话派发模式各一个下拉、四项长期开关、「进入详细设置」入口 |
 | `settings-section.png` | 设置页条目：四组 20 项 |
-| `view-tab.png` | 顶栏台账：九列，720 / 680 / 640 三档宽度，含空状态 |
+| `view-tab.png` | 顶栏台账：上下两块（子智能体九列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
 | `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
 
 重新生成：`node test/render-fixtures.mjs && python test/shoot.py`（第二句要 python 版 playwright + chromium）。
@@ -74,7 +74,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `meaningfulSubject` | 打开后，要求派活时给对方起能看出在做什么的名字，不用 `t1`/`t2`/`agent-1`；`team_task_list` 的「主题」列取的就是这个名字 | `true` |
 | `maxBlockedPerTurn` | 同一轮被 `TEAM_DISPATCH_REQUIRED` 拒到第 N 次就放行并记 `TEAM_DENY_CAP_REACHED`。防死锁阀，不是许可。只作用于 spawn 闸门 | `3` |
 | `litterNudges` | 板上有未关闭任务、这一轮又没派新活时提醒一句。每会话最多 2 次 | `true` |
-| `redispatchNudge` | 连续派发：拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理；这一步没派就提醒一句 | `true` |
+| `redispatchNudge` | 连续派发：拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理。它管两处——子代理回报那条收据里的「三步动作」（关掉就不催），以及「这一步没派活」的运行期提醒 | `true` |
 | `resumeInterrupted` | 子代理因为报错或卡住停下时，先 `send_message` 让它接着做（带上「卡在哪 / 下一步做什么」），两次救不回来才由主对话接手。关掉就直接接手 | `true` |
 | `rosterPath` | 花名册文件 | `~/.dsh/agent-roster.md` |
 | `metricsPath` | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl` |
@@ -82,7 +82,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `autoPurgeCompleted` | 开启后让模型把已完成任务从板上删掉；关掉就一直留在板上 | `true` |
 | `purgeTiming` | `off` 关掉催删，只靠协议段里那条规矩自己清；`next-turn` / `immediate` 当前都走同一个位置——任务 complete 之后入待清理队列，下一次 `agent/pre-step` 提醒。两个值都合法、都会被归一保留，但实现里还没有分开的触发点 | `next-turn` |
 | `purgeNudgeLimit` | 同一条任务最多被催几次。超了就写一条 `purge:unfulfilled` 并停止再提——没人执行的提醒只是占上下文 | `2` |
-| `showCompletedInPanel` | 台账里已完成的行：开则置灰留在底部，关则直接不显示 | `false` |
+| `showCompletedInPanel` | 台账两块里的已完成项：开则置灰留在原位，关则直接不显示（子智能体那块看「还在不在跑」，任务板那块看 `status === 'completed'`）。`deleted` 的任务不受它影响，永远不显示 | `false` |
 | `purgeArchive` | 任务 complete 的那一刻就把 id 和 subject 写进台账（`event: purge:archived`），这样行被删掉之后审计线索还在 | `true` |
 
 **没有 `mode: off`。** 关掉插件就那一件事，`enabled` 已经说了；表单里再来一个 off 就是两个门管同一个开关，一处关掉、另一处还显示开。旧存档里 `mode: off` 会被归一成 `enforce`，`enabled` 保持原样。
@@ -121,15 +121,24 @@ bash scripts/install-local.sh web        # 或指定 profile
 grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq -c
 ```
 
-### 顶栏台账的九列，数据从哪来
+### 顶栏台账：两块，各自带数量
 
-视图挂在 `conversation.view`（顶栏那一排 tab），列定义在 `src/ui.js` 的 `COLUMNS`，九个键固定顺序：
+视图挂在 `conversation.view`（顶栏那一排 tab）。**一块台账装不下两件事**，所以分成上下两块，各自的标题后面跟着数量：
+
+- **子智能体** —— 一行一个子智能体，回答「现在有几个人在干活、谁在跑」。
+- **任务板** —— 一行一条任务，回答「还有什么没做完、谁在做、在等谁」。
+
+标题里的数量是实时算的：子智能体那块写「共 3 个 · 1 个在跑」，任务板那块写「共 3 条 · 2 条未完成」。一块空着也照样出标题和一行说明，不会整块消失——消失就没法判断是「没有」还是「坏了」。
+
+#### 子智能体那块的九列
+
+列定义在 `src/ui.js` 的 `COLUMNS`，九个键固定顺序：
 
 | 列 | 标题 | 取值来源 |
 |---|---|---|
 | `index` | 编号 | 行号，从 1 起 |
-| `task` | 任务 | 优先取花名册里该代理的「干过什么」，没有再退回子代理的 `label`。宿主把 `label` 在创建时冻结、也没有改名接口，复用过一次的代理会一直显示它当初被造出来时的那件活，所以这里让会动的那一列赢。**花名册是全局的、`t1` 这种序号会跨对话重复**，所以还要拿子代理的 `createdAt` 挡一道：只认「最后使用时间」不早于本代理创建时间的那条登记。挡不住就回落 `label`，宁可显示旧活也不贴别人的活 |
-| `subject` | 主题 | 子代理的 `name`，没有就用 `label`，再没有用 id 前 8 位 |
+| `agent` | 子智能体 | 子代理的 `name`，没有就用 `label`，再没有用 id 前 8 位 |
+| `doing` | 在做什么 | 优先取花名册里该代理的「干过什么」，没有再退回子代理的 `label`。宿主把 `label` 在创建时冻结、也没有改名接口，复用过一次的代理会一直显示它当初被造出来时的那件活，所以这里让会动的那一列赢。**花名册是全局的、`t1` 这种序号会跨对话重复**，所以还要拿子代理的 `createdAt` 挡一道：只认「最后使用时间」不早于本代理创建时间的那条登记。挡不住就回落 `label`，宁可显示旧活也不贴别人的活 |
 | `model` | 模型 | `modelSelection.next`，为空中退 `modelSelection.lastUsed`，取其中的 `model` |
 | `spend` | 花费 | `tokenUsage` 的四个**扁平**计数器（`uncachedInputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`）乘 `client.js` 里的单价表，只在客户端估算 |
 | `duration` | 耗时 | `subagentTiming`：`settledMs` 加上 `active.since` 到现在（还在跑）或到 `active.through`（已结束） |
@@ -137,34 +146,50 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 | `turns` | 轮数 | `sessionStats.turns`，缺失时回退 `tokenUsage.last.turn` |
 | `steps` | 步数 | `sessionStats.steps`，缺失时回退 `tokenUsage.last.step` |
 
-两个约定：
+#### 任务板那块的五列
+
+读的是 `agentTeam.tasks` 投影（`readTasks`），不是花名册也不是子代理目录：
+
+| 列 | 标题 | 取值来源 |
+|---|---|---|
+| `id` | 任务号 | 任务 id，如 `task-7` |
+| `subject` | 标题 | 任务标题 |
+| `status` | 状态 | `pending` / `in_progress` / `completed`，渲染成「待认领 / 进行中 / 已完成」 |
+| `owner` | 谁在做 | 认领它的代理名，没认领写 `—` |
+| `blocked` | 等谁 | `blockedBy` 里还没完成的任务号，用 `, ` 连起来；没有写 `—` |
+
+`status === 'deleted'` 的**永远不显示**——删除就是删除，不是「已完成」的一种。宽度不够时先丢「谁在做」（<520px）、再丢「等谁」（<700px），任务号和标题永远留着。
+
+#### 共同约定
 
 - **投影缺失写 `—`，不写 `0`。** `tokenUsage` 先按扁平形状读（计数器就挂在对象上）；扁平里一个计数器都没有时，才回退旧存档的 `totals` 包装，所以存量会话不会整列变空。两种形状都没有才显示 `—`。
 - **`external` 子代理跳过**，和宿主自己的子代理列表一致。
 - **「还在跑」只认 `subagentTiming.active`。** 宿主在投影里不发 `running` 这种键，只发 `settledMs`（已收工的累计耗时）和一个可选的 `active`。有 `active` 就是在跑，没有就是已收工——按别的键判会把所有行都当成已完成，每秒走表也永远起不来。
-- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。顶栏那个「显示已完成任务」按钮控制它们显不显示（对应 `showCompletedInPanel`，默认关）。
+- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。顶栏那个「显示已完成任务」按钮控制两块里的已完成项显不显示（对应 `showCompletedInPanel`，默认关）。
 
-列宽按百分比分（`[5,19,14,24,10,10,7,6,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列，640px 九列仍在。
+列宽按百分比分（`[5,17,21,22,9,9,7,5,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列，640px 九列仍在。`agent` 与 `doing` 的地板定得比看上去该有的窄（58/68px）是有原因的：九列地板加起来 490px，640px 窗口的内容盒只有 480px，地板再宽一点就会触发挤压分支，每列都被压到地板以下，反而更难看。
 
 ## 冒烟测试
 
 不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。
 
 ```bash
-node test/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、presence 注入可见性、状态重放、配置归一、台账字段
+node test/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查、状态重放、配置归一、台账字段
 node test/ui-selftest.mjs      # 九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
-node test/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
-node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、presence 每轮一条且跟着 live config 装配
+node test/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
+node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
 ```
 
 实测（`node <文件>` 直接取末行汇总）：
 
 | 文件 | 打包副本 `test/` | 工作区 `工具/` |
 |---|---|---|
-| `smoke.mjs` | 122 通过 0 失败 | 122 通过 0 失败 |
+| `smoke.mjs` | 143 通过 0 失败 | 143 通过 0 失败 |
 | `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
-| `client-residue.mjs` | 49 通过 0 失败 | 49 通过 0 失败 |
+| `client-residue.mjs` | 62 通过 0 失败 | 62 通过 0 失败 |
 | `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
+| `verify-real.mjs` | 不在包内（要装好的 DSH） | 15 通过 0 失败 |
+| `render-fixtures.mjs` | EXIT=0 | EXIT=0 |
 | `verify-real.mjs` | 不随包发布 | 15 通过 0 失败 |
 | `render-fixtures.mjs` | 5 个 HTML + 5 张 PNG，EXIT=0 | 同左 |
 
@@ -226,22 +251,40 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 
 系统提示词在界面上不出折叠行——`systemPrompt.section` 加进去的是 prompt 正文，不是一条消息。面板里出现的「上下文注入 · plugin:team-dispatch · …」只认一种东西：`agent/pre-step` 往 `decision.messages` 里 push 的 user 消息，且 `source = { kind: 'plugin:team-dispatch', form: 'notice', summary }`。
 
-插件每轮发一条，折叠起来就是这句：
+### 四、一条收据，四种由头
 
-> 调度协议已注入 · 模式 B · 复用优先 · 连续派发
+只在开头说一次是不够的。一段协议讲完，模型走到第七步就容易忘了自己还有团队可用——不是它不听，是那段话在上下文里已经很远了。所以这张收据**每次该说话的时候都再说一遍**，而且由头不同、正文不同：
+
+| 由头 | 什么时候 | 折叠行写的是 | 正文多出来的部分 |
+|---|---|---|---|
+| `turn` | 这一轮还没说过话 | 调度协议已注入 · 模式 B · 复用优先 · 连续派发 | — |
+| `settings` | 配置变了（对比上一次的签名） | 设置变了 · 协议已重装 | 按新配置重算的六项，例如复用策略从「复用优先」变成「每次新开」 |
+| `reply` | 本轮的某个子代理回来了结果 | 子代理回报 · 协议已重装 | **继续派发的三步**（见下） |
+| `user` | 你插了话（新一轮的第一条不是你插的，走 `turn`） | 你插了话 · 协议已重装 | — |
+| `open` / `close` | 派发开关从关到开、或从开到关 | 派发已打开 · 协议已注入 / 派发已关 · 协议不注入 | — |
+
+判定顺序是 `turn`（从没说过）→ `settings`（签名不同）→ `reply`（本轮有回报且这条还没说过）→ `user`（本轮还没说过）。配置签名是这九个值的 JSON：`dispatch`、`mode`、`reusePolicy`、`redispatchNudge`、`resumeInterrupted`、`meaningfulSubject`、`maxBlockedPerTurn`、`autoPurgeCompleted`、`purgeTiming`——所以改任何一个，下一次请求就会多一条「设置变了」。
+
+`reply` 那条是用户要求最具体的：**子代理回来了，收据要催主对话接着派**。只有 `redispatchNudge` 开着时才有这一段，正文是：
+
+> 现在做三件事，同一步做完：①判定这个结果——通过 / 不通过 / 需要补证；②重新差分手里剩下的活：哪些因为这条结果变得可以开工了，哪些还挡着；③立刻派出新一批能并行的（`team_task_create` + `subagent`），别攒着等全部回齐。剩下的事全是同一条依赖链、或者要改同一批文件、或者共用同一个外部状态，才不用再派——说不出属于哪一种，就是该派没派。
+
+这是插件里唯一一处「你关掉了它就真的不再说」的正文。`redispatchNudge` 关掉之后，`reply` 那条收据照样发（你还是看得见子代理回来了），只是不再催你派活。
 
 展开是正文，约 300 字，写当前生效的六项（派发模式、复用策略、连续派发、子代理中断、命名要求、每轮拦截上限）和四条硬门槛（spawn 前先 `team_task_create`、create 带 `write_scopes`、claim 带 `expected_revision`、complete 后 delete）。文案从 `live` 现算，不是常量——它显示的就是这一段真的在说什么。
 
-**这条不看派发开关。** 派发开关关着的时候协议段是空串，收据照样发，只是改成说「调度协议未注入 · 本会话派发关着」并解释三条催办也一并停了。理由很简单：你装了插件就该看得见它到底在不在干活，关掉是信息，不是噪音。所以开关管的是三块催办和协议段本身，管不到这张收据——`presenceNotice(live, mode, dispatch)` 的第三个参数才是它，`index.js:257`。
+**这条不看派发开关。** 派发开关关着的时候协议段是空串，收据照样发，只是改成说「调度协议未注入 · 本会话派发关着」并解释三条催办也一并停了。理由很简单：你装了插件就该看得见它到底在不在干活，关掉是信息，不是噪音。所以开关管的是三块催办和协议段本身，管不到这张收据——`presenceNotice(live, mode, dispatch, why)` 的第三个参数才是它，`index.js:257`。
 
 实现上的几条取舍：
 
-- **每轮一条，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`（`index.js:869`），`presenceTurn` 在 `src/state.js:66` 的 `emptySnapshot()` 里初始成 `-1`。
-- **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；presence 是一张收据，往后放（`index.js:865` 起）。这不只是排版问题：`test/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，presence 排最前就会被当成催收取走；`工具/smoke.mjs` 已经改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。
-- **`summary` 上限 120 字**（`index.js:99` 的 `SUMMARY_MAX`，宿主折叠行的截断上限）；当前这条实测 28 字。
+- **一轮一条 `turn`，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`，`presenceTurn` 在 `src/state.js` 的 `emptySnapshot()` 里初始成 `-1`。
+- **每个由头各记一个戳，只有自己写自己的。** `settings` 比签名、`reply` 记 `presenceReply`、`user` 记 `presenceUserTurn`。这里踩过一个真坑：最初命中之后无差别写满所有戳，结果首轮那条 `turn` 把 `presenceReply` 也占了，于是「子代理回报」永远被判成「已经说过了」，那条一次都不会出现——**四组断言全绿，功能是死的**。现在只有 `presenceWhy === 'reply'` 时才写 `presenceReply`。
+- **`reply` 的判据必须是 `resultTurn === snap.turn`。** 写成 `resultTurn !== undefined` 的话，上一轮那次回报会在本轮每一步都重播一遍。
+- **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；收据往后放。这不只是排版问题：`工具/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，收据排最前就会被当成催收取走；现在改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。
+- **`summary` 上限 120 字**（`index.js` 的 `SUMMARY_MAX`，宿主折叠行的截断上限）；六种前缀实测最长 30 字。
 - **`kind` 必须是 `plugin:<name>`。** 裸 `kind: 'plugin'` 会被会话格式 v4 的编码器拒掉，报 `SessionFormatError: format v4 message requires a producer-owned source kind`；而且它是在落盘事件时抛的、跑在 `agent/pre-step` 处理器之外，表现是整个 turn 失败。
 
-一句话收口：**看不见不等于没注入**——`section` 在 prompt 里，界面不显示；**看得见的那一行来自 pre-step**，是你的收据。两条都要在，插件才算真的在工作。
+一句话收口：**看不见不等于没注入**——`section` 在 prompt 里，界面不显示；**看得见的那一行来自 pre-step**，是你的收据。两条都要在，插件才算真的在工作。而收据只在开头发一次，就等于「开头是真的，后面全靠记性」——所以它跟着对话走，该重说的时候重说。
 
 ## 回滚
 

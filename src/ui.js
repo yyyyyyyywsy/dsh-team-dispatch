@@ -16,12 +16,13 @@
  * Nine, not eight: the ledger view has to answer "which model is this agent
  * actually burning tokens on", and a column that only appears in a detail panel
  * hides the one number a spend column makes you ask for. `model` sits right after
- * the two text columns so the identity of a row reads left to right.
+ * the two text columns so the identity of a row reads left to right: which
+ * teammate, and what it is doing right now.
  */
 export const COLUMNS = Object.freeze([
   'index',
-  'task',
-  'subject',
+  'agent',
+  'doing',
   'model',
   'spend',
   'duration',
@@ -33,8 +34,8 @@ export const COLUMNS = Object.freeze([
 /** Chinese headers, same order. */
 export const COLUMN_LABELS = Object.freeze({
   index: '编号',
-  task: '任务',
-  subject: '主题',
+  agent: '子智能体',
+  doing: '在做什么',
   model: '模型',
   spend: '花费',
   duration: '耗时',
@@ -51,7 +52,7 @@ export const COLUMN_LABELS = Object.freeze({
  * `deepseek-v4.1-flash` has to survive an ellipsis long enough to be recognised;
  * the text columns gave up the twelve points it costs.
  */
-export const COLUMN_FRACTIONS = Object.freeze([5, 19, 14, 24, 10, 10, 7, 6, 5])
+export const COLUMN_FRACTIONS = Object.freeze([5, 17, 21, 22, 9, 9, 7, 5, 5])
 
 /** Horizontal padding the row body spends, and the gap between columns. */
 export const ROW_PADDING = 32
@@ -68,8 +69,8 @@ export const COLUMN_GAP = 16
  */
 export const COLUMN_MIN_PX = Object.freeze({
   index: 26,
-  task: 60,
-  subject: 54,
+  agent: 58,
+  doing: 68,
   model: 118,
   spend: 50,
   duration: 44,
@@ -307,15 +308,15 @@ export function cacheHitOf (usage) {
  * @param {object} [input.prices] - USD per token.
  * @returns {Record<string, string>} column key → cell text.
  */
-export function rowCells ({ index, task, subject, model, usage, stats, timing, running, now, prices }) {
+export function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now, prices }) {
   const fromStats = (key) => (stats !== null && typeof stats === 'object' && Number.isFinite(stats[key]) ? stats[key] : Number.NaN)
   const fromLast = (key) => (usage && usage.last && Number.isFinite(usage.last[key]) ? usage.last[key] : Number.NaN)
   const turns = Number.isFinite(fromStats('turns')) ? fromStats('turns') : fromLast('turn')
   const steps = Number.isFinite(fromStats('steps')) ? fromStats('steps') : fromLast('step')
   return {
     index: String(Number.isFinite(index) ? index : ''),
-    task: textOrDash(task),
-    subject: textOrDash(subject),
+    agent: textOrDash(agent),
+    doing: textOrDash(doing),
     model: textOrDash(model),
     spend: formatSpend(spendOf(usage, prices)),
     duration: formatDuration(elapsedMs(timing, running === true, Number.isFinite(now) ? now : Date.now())),

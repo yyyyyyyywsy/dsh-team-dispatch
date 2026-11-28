@@ -327,6 +327,54 @@ async function settle (ms) {
   check('快捷面板里没有 radio 行', radios.length === 0, `命中 ${radios.length} 个`)
 }
 
+
+// 2b) 快捷面板改成本会话配置之后，最危险的退化是「点了没反应」：write 发出去，
+// sanitiseChoices 的白名单不认识那个键，落盘时被丢掉，界面上看不出任何异常。
+// 所以白名单本身要单独钉一遍，不靠「面板里能点」间接推断。
+{
+  const own = client.__internals
+  const clean = own.sanitiseChoices({
+    'chat-1': {
+      dispatchOn: true,
+      dispatchMode: 'B',
+      reusePolicy: 'new',
+      autoPurgeCompleted: false,
+      resumeInterrupted: false,
+      subagentGoalMode: true,
+      meaningfulSubject: false,
+      ts: 1,
+    },
+  })
+  const row = clean['chat-1'] ?? {}
+  for (const key of ['reusePolicy', 'autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject']) {
+    check(`白名单放行本会话键 ${key}`, row[key] !== undefined, JSON.stringify(row))
+  }
+  check('白名单拒掉不合法的 reusePolicy', client.__internals.sanitiseChoices({ 'c': { reusePolicy: 'maybe' } })['c'] === undefined)
+  check('白名单拒掉不合法的 dispatchMode', client.__internals.sanitiseChoices({ 'c': { dispatchMode: 'C' } })['c'] === undefined)
+}
+
+// 2c) 面板六项必须都写本会话条目，不能有哪一项还在写共享列。判据是每行的
+// onClick 走 write 时带不带 entry —— 只看文案是看不出差别的。
+{
+  const calls = []
+  const t = (key) => key
+  const store = harness.store
+  const before = store.value
+  store.value = { ...before, enabled: true }
+  const tree = harness.panelNode(t, { }, 'chat-1')
+  // 两个下拉走 onChange，四个开关走 onClick；合计六项，少一项就是有行没接上。
+  const writable = collect(tree, (node) => typeof node.props.onClick === 'function' || typeof node.props.onChange === 'function')
+  // 构成：2 个下拉（onChange）+ 4 个开关（onClick）+ 1 个「进入详细设置」（onClick）。
+  check('快捷面板有 7 个可写控件（2 下拉 + 4 开关 + 1 入口）', writable.length === 7, `命中 ${writable.length} 个`)
+  store.value = before
+  // 光数控件不够：把某一项改回写共享列，控件还在、数量不变，行为却退化了。
+  // 源码里不许再出现写共享列的那条路径。
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  check('面板里没有写共享列的路径', !source.includes('setShared('), String(source.split('setShared(').length - 1))
+  check('面板里六项都走 setOwn', (source.match(/setOwn\(/g) ?? []).length === 6,
+    String((source.match(/setOwn\(/g) ?? []).length))
+}
+
 // 3) 顶栏视图：宽度是量出来的（这里替身给的是 window.innerWidth=900），旧实现
 // 硬编码 860；分段控件也没了。
 {
@@ -429,21 +477,21 @@ async function settle (ms) {
     ]],
   ])
   const got = harness.readRows('sess-r', Date.now())
-  check('同名代理只认创建之后的登记', got[0]?.cells.task === '本轮的活：重放请求头', String(got[0]?.cells.task))
+  check('同名代理只认创建之后的登记', got[0]?.cells.doing === '本轮的活：重放请求头', String(got[0]?.cells.doing))
 
   // 只有更早的登记时回落冻结 label，而不是把别人的活贴上来。
   harness.store.roster = new Map([
     ['t1', [{ name: 't1', doing: '别的对话的活：量顶栏几何', usedMs: T - 86400000 }]],
   ])
   const fallback = harness.readRows('sess-r', Date.now())
-  check('只有更早登记时回落冻结 label', fallback[0]?.cells.task === '冻结的 label', String(fallback[0]?.cells.task))
+  check('只有更早登记时回落冻结 label', fallback[0]?.cells.doing === '冻结的 label', String(fallback[0]?.cells.doing))
 
   // 时间读不出来的行一律不用，宁可回落。
   harness.store.roster = new Map([
     ['t1', [{ name: 't1', doing: '时间不明的活' }]],
   ])
   const unknown = harness.readRows('sess-r', Date.now())
-  check('usedMs 缺失的登记不用', unknown[0]?.cells.task === '冻结的 label', String(unknown[0]?.cells.task))
+  check('usedMs 缺失的登记不用', unknown[0]?.cells.doing === '冻结的 label', String(unknown[0]?.cells.doing))
 
   harness.store.roster = before
   harness.setProjectionSource(undefined)

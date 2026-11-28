@@ -82,6 +82,10 @@ import { TOOL_NAMES, buildTools } from './src/tools.js'
 
 const TAG = '[team-dispatch]'
 
+// Steps into a turn before asking why nothing has been dispatched. Low enough to
+// catch a turn that went solo, high enough that a normal investigation clears it.
+const RECHECK_STEP = 6
+
 export const name = 'team-dispatch'
 
 export const inject = ['tools', 'systemPrompt']
@@ -255,7 +259,7 @@ function createNoticeMessage (text, summary) {
  * @param {boolean} dispatch - whether this conversation's dispatch switch is on.
  * @returns {object} a frozen notice message.
  */
-function presenceNotice (live, mode, dispatch = true) {
+function presenceNotice (live, mode, dispatch = true, why = 'turn') {
   const modeText = mode === 'A'
     ? '模式 A（能派都派，主代理只拆解判定汇总）'
     : mode === 'B'
@@ -276,14 +280,42 @@ function presenceNotice (live, mode, dispatch = true) {
   const cap = Number.isFinite(live.maxBlockedPerTurn) && live.maxBlockedPerTurn > 0
     ? `每轮最多拦 ${Math.floor(live.maxBlockedPerTurn)} 次`
     : '每轮拦截按默认上限'
+  // Four triggers, four openings. Repeating the same sentence four times a turn
+  // teaches the reader to skip it; saying what just happened is what makes the
+  // line worth its tokens. The body after the opening is the same on purpose —
+  // it is the current configuration, and that is what the reader has to act on.
+  const OPENING = {
+    turn: `调度协议已注入（${TAG}）。`,
+    settings: `设置变了，协议已按新配置重新装配（${TAG}）。`,
+    user: `你插了话，协议按当前配置重新装配（${TAG}）。`,
+    reply: `有子代理回报了结果，协议按当前配置重新装配（${TAG}）。`,
+    open: `派发已打开，协议从现在起注入（${TAG}）。`,
+    close: `派发已关掉，协议从现在起按空串装配（${TAG}）。`,
+  }
+  const opening = OPENING[why] ?? OPENING.turn
+  const body = `当前生效：${modeText}、${reuse}、${redispatch}、${resume}、${naming}、${cap}。`
+  const gates = '四条硬门槛：spawn 前必须先 team_task_create；create 必须带 write_scopes；claim 必须带 expected_revision；complete 之后必须 delete。'
+  // A report coming back is the one trigger where the reader is about to act,
+  // so this branch says what to do next instead of only what is configured.
+  // Only when the reminder is on: with it off the user has said they do not
+  // want to be told to fan out again.
+  const afterReply = why === 'reply' && live.redispatchNudge !== false
+    ? '现在做三件事，同一步做完：①判定这个结果——通过 / 不通过 / 需要补证；②重新差分手里剩下的活，哪些因为这条结果可以开工了、哪些还挡着；③立刻派出新一批能并行的（team_task_create + subagent），别攒着等全部回齐。剩下的事全是同一条依赖链、或者要改同一批文件、或者共用同一个外部状态，才不用再派——说不出属于哪一种，就是该派没派。'
+    : ''
   const text = dispatch
-    ? [
-        `调度协议已注入（${TAG}）。当前生效：${modeText}、${reuse}、${redispatch}、${resume}、${naming}、${cap}。`,
-        '四条硬门槛：spawn 前必须先 team_task_create；create 必须带 write_scopes；claim 必须带 expected_revision；complete 之后必须 delete。',
-      ].join('')
+    ? [opening, body, afterReply, gates].join('')
     : `调度协议本会话未注入（${TAG}）：派发开关关着，协议段按空串装配，不进提示词。三条催办（催收 / 连续派发 / 催删）也一并停用。打开派发后，下一次请求就会注入。`
+  const tail = `模式${mode === 'A' || mode === 'B' ? ` ${mode}` : ''} · ${live.reusePolicy === 'new' ? '每次新开' : '复用优先'} · ${live.redispatchNudge === false ? '连续派发已关' : '连续派发'}`
+  const HEAD = {
+    turn: '调度协议已注入',
+    settings: '设置变了 · 协议已重装',
+    user: '你插了话 · 协议已重装',
+    reply: '子代理回报 · 协议已重装',
+    open: '派发已打开 · 协议已注入',
+    close: '派发已关 · 协议不注入',
+  }
   const summary = dispatch
-    ? `调度协议已注入 · 模式${mode === 'A' || mode === 'B' ? ` ${mode}` : ''} · ${live.reusePolicy === 'new' ? '每次新开' : '复用优先'} · ${live.redispatchNudge === false ? '连续派发已关' : '连续派发'}`
+    ? `${HEAD[why] ?? HEAD.turn} · ${tail}`
     : '调度协议未注入 · 本会话派发关着'
   return createNoticeMessage(text, summary)
 }
@@ -872,15 +904,75 @@ export function apply (ctx, rawConfig) {
         }
       }
 
+      // Mid-turn, not turn-start. The protocol is assembled once per request, so
+      // a turn that runs for twenty steps is still reading the text it started
+      // with; if the plan changed halfway through, nothing in that text says so.
+      // This is the only place that speaks up inside a turn. Six steps is past
+      // the point where a single investigation has usually finished and the work
+      // either splits or does not.
+      if (dispatch && payload?.step >= RECHECK_STEP && snap.lastSpawnTurn !== snap.turn && snap.recheckTurn !== snap.turn) {
+        snap.recheckTurn = snap.turn
+        const open = taskStats(snap).open
+        notices.push(createNoticeMessage(
+          `这一轮已经走了 ${payload.step} 步，还没有派出子代理。协议里的连续派发讲的是拿到结果或接到新要求就重新差分再派：如果剩下的活确实能并行，现在就 team_task_create + subagent；如果是同一条依赖链、同一批文件、共用同一个外部状态，用 team_serial_ack 声明一句，别沉默地一个人做完。`,
+          `连续派发 · 第 ${payload.step} 步还没派发`
+        ))
+        ledger({
+          session: key, turn: snap.turn, event: 'nudge',
+          tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.RECHECK_NUDGE,
+          reason: `step=${payload.step} open=${open}`,
+        })
+      }
+
       // Last on purpose. The three blocks above are about work that is owed, and
       // a reader who only skims the first line has to see those first; this one
       // is a receipt for a section that never shows up in the panel. One per
       // turn, because most steps are a single tool call. Unconditional on the
       // dispatch switch (see `dispatch` above): the section is in the prompt
       // either way, and when it is empty the receipt says so.
-      if (snap.presenceTurn !== snap.turn) {
+      // When the receipt fires, and why.
+      //
+      // The first version keyed on the turn alone, so a conversation that changed
+      // its settings mid-turn, or got a subagent report back, kept reading the
+      // text assembled before the change. The user's rule is blunt: settings
+      // changed → inject, they spoke → inject, a teammate reported → inject. Four
+      // stamps, checked in that order, and the opening sentence says which one
+      // fired so the reader can tell a re-injection from a repeat.
+      const mode = dispatchModeFor(rawConfig, key)
+      // Everything the receipt quotes. Stringified rather than compared field by
+      // field because the point is "did anything the reader is about to be told
+      // change", and that set is exactly the fields the sentence names.
+      const settingsSig = JSON.stringify([
+        dispatch, mode, live.reusePolicy, live.redispatchNudge, live.resumeInterrupted,
+        live.meaningfulSubject, live.maxBlockedPerTurn, live.autoPurgeCompleted, live.purgeTiming,
+      ])
+      let presenceWhy = ''
+      if (snap.presenceSettings === '') presenceWhy = 'turn'
+      else if (snap.presenceSettings !== settingsSig) presenceWhy = 'settings'
+      // `resultTurn === snap.turn` matters: a result from an earlier turn has
+      // already been reported, and matching only "some result exists" would
+      // re-announce it on every step for the rest of the session.
+      else if (resultTurn !== undefined && resultTurn === snap.turn && snap.presenceReply !== snap.turn) presenceWhy = 'reply'
+      else if (snap.presenceTurn !== snap.turn) presenceWhy = 'user'
+      if (presenceWhy !== '') {
+        // The dispatch flip gets its own wording: it changes what the whole
+        // paragraph means, and "协议已按新配置重新装配" reads as a tweak.
+        const flipped = snap.presenceSettings !== '' && snap.presenceDispatch !== dispatch
+        if (flipped) presenceWhy = dispatch ? 'open' : 'close'
         snap.presenceTurn = snap.turn
-        notices.push(presenceNotice(live, dispatchModeFor(rawConfig, key), dispatch))
+        snap.presenceSettings = settingsSig
+        snap.presenceDispatch = dispatch
+        // Only the stamp that fired moves. Writing all of them here is what made
+        // the first "turn" receipt swallow the very next subagent report: the
+        // report check then saw its own stamp already at this turn and stayed
+        // quiet, so the one trigger the user asked for never fired.
+        if (presenceWhy === 'reply') snap.presenceReply = snap.turn
+        notices.push(presenceNotice(live, mode, dispatch, presenceWhy))
+        ledger({
+          session: key, turn: snap.turn, event: 'nudge',
+          tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
+          code: CODE.PRESENCE, reason: presenceWhy,
+        })
       }
 
       if (notices.length === 0) return decision

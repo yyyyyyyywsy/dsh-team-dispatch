@@ -20,6 +20,8 @@ export const CODE = Object.freeze({
   LITTER_NUDGE: 'TEAM_LITTER_NUDGE',
   PURGE_NUDGE: 'TEAM_PURGE_NUDGE',
   REDISPATCH_NUDGE: 'TEAM_REDISPATCH_NUDGE',
+  RECHECK_NUDGE: 'TEAM_RECHECK_NUDGE',
+  PRESENCE: 'TEAM_PRESENCE',
 })
 
 /** The three closed exceptions where working serially is legitimate. */

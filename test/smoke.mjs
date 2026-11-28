@@ -247,6 +247,83 @@ console.log('\n== 子代理继承派发它的会话（用户 m05041） ==')
   check('父子指针成环时不挂死', typeof circled === 'string', typeof circled)
 }
 
+console.log('\n== 轮内复查：走到第 6 步还没派发就说一句 ==')
+{
+  // 协议段是每次请求装配一次的，一轮跑二十步也还是开头那份文本。计划中途变了，
+  // 那份文本不会自己改口。这条 notice 是唯一在轮内说话的地方。
+  const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+  const rechecks = (decision) => (decision.messages ?? [])
+    .filter((m) => String(m?.source?.summary ?? '').startsWith('连续派发 · 第'))
+  const holder = fakeContext()
+  apply(holder.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-recheck.jsonl'),
+    rosterPath: join(dir, 'roster-recheck.md'),
+  })
+  const sid = 'sess-recheck'
+  const boot = (messages, step) => holder.ctx.run('agent/pre-step',
+    { agent: { id: sid }, messages, step }, async () => ({ kind: 'enter', messages }))
+  const messages = [userMsg('开工')]
+
+  const atFive = rechecks(await boot(messages, 5))
+  check('第 5 步还不吭声', atFive.length === 0, String(atFive.length))
+  const atSix = rechecks(await boot(messages, 6))
+  check('第 6 步开始提醒', atSix.length === 1, String(atSix.length))
+  check('提醒说清了三条例外',
+    ['依赖链', '同一批文件', '外部状态'].every((word) => (atSix[0]?.content?.[0]?.text ?? '').includes(word)),
+    (atSix[0]?.content?.[0]?.text ?? '').slice(0, 80))
+  check('提醒给了两条出路',
+    ['team_task_create', 'team_serial_ack'].every((word) => (atSix[0]?.content?.[0]?.text ?? '').includes(word)),
+    (atSix[0]?.content?.[0]?.text ?? '').slice(0, 80))
+  const atEight = rechecks(await boot(messages, 8))
+  check('同一轮第 8 步不再重复', atEight.length === 0, String(atEight.length))
+  const nextTurnMsgs = [userMsg('开工'), userMsg('接着来')]
+  const atNext = rechecks(await boot(nextTurnMsgs, 6))
+  check('下一轮重新计数', atNext.length === 1, String(atNext.length))
+
+  // 这一轮真的派了活，就不该被问「为什么还没派」——那是对已经照做的人的噪音。
+  const spawned = fakeContext()
+  apply(spawned.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-recheck-spawn.jsonl'),
+    rosterPath: join(dir, 'roster-recheck-spawn.md'),
+  })
+  const spawnSid = 'sess-recheck-spawn'
+  await spawned.ctx.run('tools/post-execute',
+    { name: 'team_task_create', arguments: {}, agent: { id: spawnSid } },
+    { structured: { id: 'task-r', status: 'pending' } })
+  // 先把这一轮走到 2，再 spawn：`lastSpawnTurn` 记的是 spawn 那一刻的 turn。
+  const spawnMsgs = [userMsg('开工')]
+  await spawned.ctx.run('agent/pre-step',
+    { agent: { id: spawnSid }, messages: spawnMsgs, step: 1 }, async () => ({ kind: 'enter', messages: spawnMsgs }))
+  const letOut = await spawned.ctx.run('tools/pre-execute',
+    { name: 'subagent', arguments: {}, agent: { id: spawnSid } },
+    async () => undefined)
+  check('前置：这一次 spawn 真的放行了', letOut === undefined || letOut === null || letOut.kind !== 'deny', JSON.stringify(letOut))
+  const afterSpawn = await spawned.ctx.run('agent/pre-step',
+    { agent: { id: spawnSid }, messages: spawnMsgs, step: 7 }, async () => ({ kind: 'enter', messages: spawnMsgs }))
+  check('这一轮派过活就不再问', rechecks(afterSpawn).length === 0,
+    String(rechecks(afterSpawn).length))
+
+  // 关掉派发就该闭嘴：催办归开关管，凭据不归。
+  const offHolder = fakeContext()
+  apply(offHolder.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-recheck-off.jsonl'),
+    rosterPath: join(dir, 'roster-recheck-off.md'),
+    sessions: JSON.stringify({ 'sess-recheck-off': { dispatchOn: false } }),
+  })
+  const offMsgs = [userMsg('开工')]
+  const off = await offHolder.ctx.run('agent/pre-step',
+    { agent: { id: 'sess-recheck-off' }, messages: offMsgs, step: 9 },
+    async () => ({ kind: 'enter', messages: offMsgs }))
+  check('dispatchOn:false 时不提醒派发', rechecks(off).length === 0, String(rechecks(off).length))
+
+  const codes = readFileSync(join(dir, 'm-recheck.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  check('台账记了 TEAM_RECHECK_NUDGE', codes.some((line) => line.code === CODE.RECHECK_NUDGE),
+    codes.map((line) => line.code).join(','))
+}
+
 console.log('\n== 闸门 1：无任务板就 spawn ==')
 {
   const d = await callTool('subagent', { description: 'x' })
@@ -382,9 +459,11 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   // 协议段走 systemPrompt.section，界面上没有折叠行；用户能看见的那条「上下文注入」
   // 只能来自 pre-step 往 messages 里 push 的 notice。这组断言钉的就是那条。
   const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
-  const PRESENCE = '调度协议已注入'
+  // 四种触发各有一条开场（首轮 / 设置变了 / 你插话 / 子代理回报），summary 前缀各不相同，
+  // 所以这里按「是不是凭据」筛，而不是钉死某一句开场白。
+  const PRESENCE = /^(调度协议已注入|设置变了 · 协议已重装|你插了话 · 协议已重装|子代理回报 · 协议已重装|派发已打开 · 协议已注入|派发已关 · 协议不注入)/
   const presences = (decision) => (decision.messages ?? [])
-    .filter((m) => m?.source?.kind === 'plugin:team-dispatch' && String(m?.source?.summary ?? '').startsWith(PRESENCE))
+    .filter((m) => m?.source?.kind === 'plugin:team-dispatch' && PRESENCE.test(String(m?.source?.summary ?? '')))
 
   const holder = fakeContext()
   const mp = join(dir, 'm-presence.jsonl')
@@ -412,6 +491,81 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   const secondTurn = [userMsg('开工'), userMsg('继续')]
   const nextTurn = presences(await boot(secondTurn, 1))
   check('下一轮会再发一条', nextTurn.length === 1, String(nextTurn.length))
+  check('用户插话时说的是「你插了话」',
+    String(nextTurn[0]?.source?.summary ?? '').startsWith('你插了话 · 协议已重装'),
+    String(nextTurn[0]?.source?.summary ?? ''))
+
+  // 改设置：同一个会话、同一轮、什么都不动，只把 reusePolicy 翻一下。
+  // 只 apply 一次，然后改那个被闭包引用的对象——配置是每次请求重算的，
+  // 再 apply 一次会叠出第二套钩子，测的就不是「改设置」而是「重复注册」。
+  const flippedHolder = fakeContext()
+  const flipCfg = { ...config, metricsPath: join(dir, 'm-presence-flip.jsonl'), rosterPath: join(dir, 'roster-presence-flip.md') }
+  apply(flippedHolder.ctx, flipCfg)
+  const flipSid = 'sess-presence-flip'
+  const flipBoot = (msgs) => flippedHolder.ctx.run('agent/pre-step',
+    { agent: { id: flipSid }, messages: msgs, step: 1 }, async () => ({ kind: 'enter', messages: msgs }))
+  const flipMsgs = [userMsg('开工')]
+  const before = presences(await flipBoot(flipMsgs))
+  check('改设置前先有一条', before.length === 1, String(before.length))
+  flipCfg.reusePolicy = 'new'
+  const after = presences(await flipBoot(flipMsgs))
+  check('改设置后立刻再注入一条', after.length === 1, String(after.length))
+  check('改设置那条说的是「设置变了」',
+    String(after[0]?.source?.summary ?? '').startsWith('设置变了 · 协议已重装'),
+    String(after[0]?.source?.summary ?? ''))
+  check('改设置后正文跟着换成「每次新开」',
+    String(after[0]?.content?.[0]?.text ?? '').includes('每次新开代理'),
+    String(after[0]?.content?.[0]?.text ?? '').slice(0, 80))
+  const noChange = presences(await flipBoot(flipMsgs))
+  check('设置没再变就不重复注入', noChange.length === 0, String(noChange.length))
+
+  // 子代理回报：post-execute 记下「这一步有结果回来了」，下一步就该说话。
+  const replyHolder = fakeContext()
+  apply(replyHolder.ctx, { ...config, metricsPath: join(dir, 'm-presence-reply.jsonl'), rosterPath: join(dir, 'roster-presence-reply.md') })
+  const replySid = 'sess-presence-reply'
+  const replyMsgs = [userMsg('开工')]
+  const replyBoot = (step) => replyHolder.ctx.run('agent/pre-step',
+    { agent: { id: replySid }, messages: replyMsgs, step }, async () => ({ kind: 'enter', messages: replyMsgs }))
+  check('回报前先有一条', presences(await replyBoot(1)).length === 1)
+  // 先派一次，让 lastSpawnTurn 落在第 1 轮——不然「刚派完就别催」会把回报那条吞掉。
+  await replyHolder.ctx.run('tools/post-execute',
+    { name: 'subagent', arguments: {}, agent: { id: replySid } },
+    { structured: { name: 't1', status: 'running' } })
+  await replyHolder.ctx.run('tools/post-execute',
+    { name: 'subagent', arguments: {}, agent: { id: replySid } },
+    { structured: { name: 't1', content: [{ type: 'text', text: '做完了' }] } })
+  const replied = presences(await replyBoot(2))
+  check('子代理回报后注入一条', replied.length === 1, String(replied.length))
+  check('回报那条说的是「子代理回报」',
+    String(replied[0]?.source?.summary ?? '').startsWith('子代理回报 · 协议已重装'),
+    String(replied[0]?.source?.summary ?? ''))
+  check('回报那条带继续派发的三步动作',
+    ['判定这个结果', '重新差分', '立刻派出新一批'].every((word) => String(replied[0]?.content?.[0]?.text ?? '').includes(word)),
+    String(replied[0]?.content?.[0]?.text ?? '').slice(0, 100))
+
+  // 关掉连续派发时，回报那条不该再催人派活。
+  const quietHolder = fakeContext()
+  apply(quietHolder.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-presence-quiet.jsonl'),
+    rosterPath: join(dir, 'roster-presence-quiet.md'),
+    redispatchNudge: false,
+  })
+  const quietSid = 'sess-presence-quiet'
+  const quietMsgs = [userMsg('开工')]
+  const quietBoot = (step) => quietHolder.ctx.run('agent/pre-step',
+    { agent: { id: quietSid }, messages: quietMsgs, step }, async () => ({ kind: 'enter', messages: quietMsgs }))
+  await quietBoot(1)
+  await quietHolder.ctx.run('tools/post-execute',
+    { name: 'subagent', arguments: {}, agent: { id: quietSid } },
+    { structured: { name: 't1', status: 'running' } })
+  await quietHolder.ctx.run('tools/post-execute',
+    { name: 'subagent', arguments: {}, agent: { id: quietSid } },
+    { structured: { name: 't1', content: [{ type: 'text', text: '做完了' }] } })
+  const quiet = presences(await quietBoot(2))
+  check('关掉连续派发时回报那条不催派活',
+    quiet.length === 1 && !String(quiet[0]?.content?.[0]?.text ?? '').includes('立刻派出新一批'),
+    String(quiet.length))
 
   // 关掉派发：催办全停，但注入凭据仍然要在——装了插件就该看得见协议段在不在。
   const offHolder = fakeContext()
@@ -450,7 +604,7 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   const lane = (mixed.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch')
   check('同一轮两条 notice：催收在前', lane[0]?.source?.summary === CODE.LITTER_NUDGE, lane[0]?.source?.summary)
   check('同一轮两条 notice：presence 在末位',
-    String(lane.at(-1)?.source?.summary ?? '').startsWith(PRESENCE), lane.at(-1)?.source?.summary)
+    PRESENCE.test(String(lane.at(-1)?.source?.summary ?? '')), lane.at(-1)?.source?.summary)
 }
 
 console.log('\n== 花名册 ==')

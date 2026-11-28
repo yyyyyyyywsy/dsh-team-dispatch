@@ -74,22 +74,24 @@ window.__ModuleLoader__.load({
       'chip.disabled': '插件总开关关闭',
       'panel.title': '派发快捷设置',
       'panel.reusePolicy': '子代理复用策略',
-      'panel.reusePolicyDesc': '长期策略，对所有会话生效',
+      'panel.reusePolicyDesc': '这个对话里派发时怎么挑人',
       'panel.policy.reuse': '优先复用已有的子代理',
       'panel.policy.new': '始终新派子代理',
       'panel.dispatchMode': '本会话派发模式',
-      'panel.dispatchModeDesc': '只影响这个对话；新对话沿用设置页的默认值',
+      'panel.dispatchModeDesc': '这个对话用哪种派发模式',
       'panel.modeA': 'A · 全部派给团队',
       'panel.modeB': 'B · 主代理也占一条',
       'panel.purge': '自动清理已完成任务',
-      'panel.purgeDesc': '长期策略，收工后把完成的任务从板上删掉',
+      'panel.purgeDesc': '收工后把完成的任务从板上删掉',
       'panel.goal': '为子代理开启目标模式',
-      'panel.goalDesc': '长期策略，派发时要求子代理先定目标再动手',
+      'panel.goalDesc': '派发时要求子代理先定目标再动手',
       'panel.subject': '要求子代理用有意义的名字',
-      'panel.subjectDesc': '长期策略，不要用 t1/t2 这类编号当名字',
+      'panel.subjectDesc': '不要用 t1/t2 这类编号当名字',
       'panel.resume': '子代理中断后先救它',
-      'panel.resumeDesc': '长期策略，出错中断先发消息让它继续，不开则由你接手',
+      'panel.resumeDesc': '出错中断先发消息让它继续，不开则由你接手',
       'panel.detail': '进入详细设置',
+      'promo.star': '点个 Star ⭐',
+      'promo.issue': '遇到问题？提 issue ↗',
       'panel.on': '开',
       'panel.off': '关',
       'panel.follow': '与主对话一致',
@@ -100,6 +102,22 @@ window.__ModuleLoader__.load({
       'tab.modeA': 'A 全部派给团队',
       'tab.modeB': 'B 主代理也占一条',
       'tab.empty': '本会话还没有子代理。把任务派给团队后，这里会出现每个子代理一行。',
+      'view.agents': '子智能体',
+      'view.agentsCount': '共 {n} 个 · {live} 个在跑',
+      'view.agentsIdle': '共 {n} 个',
+      'view.tasks': '任务板',
+      'view.tasksCount': '共 {n} 条 · {open} 条未完成',
+      'view.tasksIdle': '共 {n} 条',
+      'view.tasksEmpty': '任务板上还没有任务。派活前先 team_task_create。',
+      'task.col.id': '任务号',
+      'task.col.subject': '标题',
+      'task.col.status': '状态',
+      'task.col.owner': '谁在做',
+      'task.col.blocked': '等谁',
+      'task.status.pending': '待认领',
+      'task.status.in_progress': '进行中',
+      'task.status.completed': '已完成',
+      'task.status.deleted': '已删除',
       'view.label': '调度',
       'view.title': '子代理台账',
       'view.dispatchOn': '本会话派发：开',
@@ -110,15 +128,16 @@ window.__ModuleLoader__.load({
       'tab.route': '模型与推理强度',
       'tab.routeHint': '只对这一条横条生效；写进台账的 requestedModel / requestedReasoning 是期望值。',
       'col.index': '编号',
-      'col.task': '任务',
-      'col.subject': '主题',
+      'col.agent': '子智能体',
+      'col.doing': '在做什么',
       'col.model': '模型',
       'col.spend': '花费',
       'col.duration': '耗时',
       'col.cache': '缓存命中',
       'col.turns': '轮数',
       'col.steps': '步数',
-      'group.policy': '派发策略',
+      'group.policy': '派发策略 · 新对话默认',
+      'group.policy.desc': '这里改的是新对话一开始用的值；单个对话在快捷面板里覆盖，互不影响。',
       'group.runtime': '子代理运行',
       'group.purge': '已完成任务清理',
       'group.files': '文件与台账',
@@ -186,22 +205,24 @@ window.__ModuleLoader__.load({
       'chip.disabled': 'The plugin is switched off',
       'panel.title': 'Dispatch shortcuts',
       'panel.reusePolicy': 'Subagent reuse policy',
-      'panel.reusePolicyDesc': 'Long-term policy, every conversation',
+      'panel.reusePolicyDesc': 'How dispatch picks people in this conversation',
       'panel.policy.reuse': 'Reuse an existing subagent',
       'panel.policy.new': 'Always spawn a new subagent',
       'panel.dispatchMode': 'Stance for this conversation',
-      'panel.dispatchModeDesc': 'Applies here only; new conversations use the settings default',
+      'panel.dispatchModeDesc': 'Dispatch stance for this conversation',
       'panel.modeA': 'A · everything goes out',
       'panel.modeB': 'B · the lead keeps one task',
       'panel.purge': 'Purge completed tasks',
-      'panel.purgeDesc': 'Long-term policy; drop finished tasks off the board after reporting',
+      'panel.purgeDesc': 'Drop finished tasks off the board after reporting',
       'panel.goal': 'Goal mode for subagents',
-      'panel.goalDesc': 'Long-term policy; ask the child to set a goal first',
+      'panel.goalDesc': 'Ask the child to set a goal before it starts',
       'panel.subject': 'Name subagents for their work',
-      'panel.subjectDesc': 'Long-term policy; no t1/t2 style labels',
+      'panel.subjectDesc': 'No t1/t2 style labels',
       'panel.resume': 'Rescue a stopped subagent',
-      'panel.resumeDesc': 'Long-term policy; message it to carry on, or take the work back yourself',
+      'panel.resumeDesc': 'Message it to carry on, or take the work back yourself',
       'panel.detail': 'Open the full settings',
+      'promo.star': 'Star the repo ⭐',
+      'promo.issue': 'Something wrong? File an issue ↗',
       'panel.on': 'on',
       'panel.off': 'off',
       'panel.follow': 'Same as the conversation',
@@ -212,6 +233,22 @@ window.__ModuleLoader__.load({
       'tab.modeA': 'A — all to the team',
       'tab.modeB': 'B — the lead keeps a task',
       'tab.empty': 'No subagents in this conversation yet. Dispatch work to the team and one row per subagent appears here.',
+      'view.agents': 'Subagents',
+      'view.agentsCount': '{n} total · {live} running',
+      'view.agentsIdle': '{n} total',
+      'view.tasks': 'Task board',
+      'view.tasksCount': '{n} total · {open} open',
+      'view.tasksIdle': '{n} total',
+      'view.tasksEmpty': 'The board has no tasks yet. Call team_task_create before dispatching.',
+      'task.col.id': 'Task',
+      'task.col.subject': 'Subject',
+      'task.col.status': 'Status',
+      'task.col.owner': 'Owner',
+      'task.col.blocked': 'Waits on',
+      'task.status.pending': 'pending',
+      'task.status.in_progress': 'in progress',
+      'task.status.completed': 'done',
+      'task.status.deleted': 'deleted',
       'view.label': 'Dispatch',
       'view.title': 'Subagent ledger',
       'view.dispatchOn': 'Dispatch here: on',
@@ -222,15 +259,16 @@ window.__ModuleLoader__.load({
       'tab.route': 'Model and effort',
       'tab.routeHint': 'Applies to this row only; requestedModel / requestedReasoning in the ledger are expectations.',
       'col.index': '#',
-      'col.task': 'Task',
-      'col.subject': 'Subject',
+      'col.agent': 'Subagent',
+      'col.doing': 'Working on',
       'col.model': 'Model',
       'col.spend': 'Spend',
       'col.duration': 'Elapsed',
       'col.cache': 'Cache',
       'col.turns': 'Turns',
       'col.steps': 'Steps',
-      'group.policy': 'Dispatch policy',
+      'group.policy': 'Dispatch policy · defaults for new conversations',
+      'group.policy.desc': 'These are the values a new conversation starts with. Each conversation can override them from the shortcut panel; neither changes the other.',
       'group.runtime': 'Subagent runtime',
       'group.purge': 'Completed task cleanup',
       'group.files': 'Files and ledger',
@@ -358,8 +396,12 @@ window.__ModuleLoader__.load({
     // Nine columns, in the order the row draws them. `model` is new: a spend
     // column makes you ask which model the money went to, and answering that in a
     // detail drawer instead of the row hides the one number the ledger exists for.
-    const COLUMNS = ['index', 'task', 'subject', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
-    const COLUMN_FRACTIONS = [5, 19, 14, 24, 10, 10, 7, 6, 5]
+    // The first two columns name the agent and say what it is doing. They used to
+    // be task/subject, which made the ledger read like a task list: a row is a
+    // subagent, and the work it happens to hold is one of its attributes. The task
+    // board is a separate block below, so the two never get confused again.
+    const COLUMNS = ['index', 'agent', 'doing', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
+    const COLUMN_FRACTIONS = [5, 17, 21, 22, 9, 9, 7, 5, 5]
     const NARROW = 640
     const ROW_PADDING = 32
     const COLUMN_GAP = 16
@@ -367,7 +409,7 @@ window.__ModuleLoader__.load({
     // needs 44px, so each column reserves what its own header needs and only the
     // surplus is split by COLUMN_FRACTIONS.
     const COLUMN_MIN_PX = {
-      index: 26, task: 60, subject: 54, model: 118,
+      index: 26, agent: 58, doing: 68, model: 118,
       spend: 50, duration: 44, cache: 50, turns: 30, steps: 30,
     }
     // No `off`: that is what the plugin's own switch means, and it lives in the
@@ -554,13 +596,13 @@ window.__ModuleLoader__.load({
       return Number.NaN
     }
 
-    function rowCells ({ index, task, subject, model, usage, stats, timing, running, now }) {
+    function rowCells ({ index, agent, doing, model, usage, stats, timing, running, now }) {
       const turns = countOf(stats, 'turns', usage)
       const steps = countOf(stats, 'steps', usage)
       return {
         index: String(Number.isFinite(index) ? index : ''),
-        task: textOrDash(task),
-        subject: textOrDash(subject),
+        agent: textOrDash(agent),
+        doing: textOrDash(doing),
         model: textOrDash(model),
         spend: formatSpend(spendOf(usage)),
         duration: formatDuration(elapsedMs(timing, running === true, Number.isFinite(now) ? now : Date.now())),
@@ -581,6 +623,13 @@ window.__ModuleLoader__.load({
         const clean = {}
         if (typeof entry.dispatchOn === 'boolean') clean.dispatchOn = entry.dispatchOn
         if (entry.dispatchMode === 'A' || entry.dispatchMode === 'B') clean.dispatchMode = entry.dispatchMode
+        if (entry.reusePolicy === 'reuse' || entry.reusePolicy === 'new') clean.reusePolicy = entry.reusePolicy
+        // Every switch the shortcut panel writes has to survive this list. A key
+        // missing here is a row that looks live, accepts the click, and does
+        // nothing — the write goes out and the sanitiser drops it on the floor.
+        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject']) {
+          if (typeof entry[key] === 'boolean') clean[key] = entry[key]
+        }
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
           const agents = {}
           for (const [name, route] of Object.entries(entry.agents)) {
@@ -1065,7 +1114,6 @@ window.__ModuleLoader__.load({
 .td-chip__button[data-disabled='true']:hover{background:transparent}
 .td-chip__button[data-disabled='true'] .td-icon{opacity:.4}
 .td-panel{position:absolute;right:0;bottom:calc(100% + 8px);z-index:60;width:320px;max-height:min(70vh,540px);overflow-y:auto;overscroll-behavior:contain;padding:8px;border-radius:10px;background:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e));border:1px solid var(--dsh-border,rgba(127,127,127,.25));box-shadow:0 10px 30px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:2px}
-.td-panel__title{font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6;padding:4px 8px 6px}
 .td-panel__row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;text-align:left;cursor:pointer}
 .td-panel__row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
 .td-panel__row[disabled]{cursor:not-allowed;opacity:.55}
@@ -1120,11 +1168,27 @@ window.__ModuleLoader__.load({
 .td-row__head{height:26px;cursor:default;font-size:11px;opacity:.62;letter-spacing:.02em}
 .td-row__head:hover{background:transparent}
 .td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
-.td-cell--task{font-size:13px}
+.td-cell--agent{font-size:13px;font-weight:600}
+.td-cell--doing{font-size:13px}
 .td-cell--model{opacity:.82}
 .td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
 .td-row__head .td-cell--num{text-align:right}
 .td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7}
+/* Two blocks, one surface: the agents above, the task board below. The heading
+   carries the counts because "how many subagents are there" was a question the
+   table could not answer without counting rows. */
+.td-sec{display:flex;align-items:baseline;gap:8px;padding:12px 0 4px;flex:none}
+.td-sec:first-child{padding-top:2px}
+.td-sec__name{font-size:12px;font-weight:600;opacity:.9}
+.td-sec__note{font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+.td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-task[data-status='completed']{opacity:.5}
+.td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}
+.td-task__cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:17px}
+.td-task__subject{font-size:12.5px}
+.td-task__owner{opacity:.82}
+.td-task__status{font-size:11px;opacity:.72}
+.td-task__status[data-open='true']{opacity:.95}
 .td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
 .td-route__row{display:flex;align-items:center;gap:8px}
@@ -1133,6 +1197,12 @@ window.__ModuleLoader__.load({
 .td-form{display:flex;flex-direction:column;gap:18px;padding:2px 0 24px}
 .td-form__group{display:flex;flex-direction:column;gap:2px}
 .td-form__legend{font-size:12px;font-weight:600;padding:0 0 6px;opacity:.9}
+.td-form__legenddesc{font-size:11px;line-height:1.45;opacity:.62;padding:0 0 8px}
+/* Quiet, one line, above everything else: it is a nudge, not a setting. */
+.td-form__promo{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.62;padding:0 0 12px}
+.td-form__promo a{color:inherit;text-decoration:none}
+.td-form__promo a:hover{opacity:1;text-decoration:underline}
+.td-form__promo span{opacity:.5}
 .td-form__field{display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-form__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .td-form__label{font-size:13px}
@@ -1288,12 +1358,17 @@ window.__ModuleLoader__.load({
       const ready = store.phase === 'ready'
       const value = store.value
       const canWrite = ready && !store.busy
-      const policy = reusePolicyOf(value)
+      // The panel edits this conversation; the settings page holds what the next
+      // conversation starts from. Every row reads the per-conversation entry
+      // first and falls back to the shared default, so a value set here never
+      // leaks into a conversation you have not opened yet.
+      const own = ownChoice(store.sessions, chat) ?? {}
+      const policy = own.reusePolicy === 'reuse' || own.reusePolicy === 'new' ? own.reusePolicy : reusePolicyOf(value)
       const stance = dispatchModeOf(store.sessions, chat, value.dispatchMode)
-      const purge = value.autoPurgeCompleted === true
-      const goal = value.subagentGoalMode === true
-      const subject = value.meaningfulSubject !== false
-      const resume = value.resumeInterrupted !== false
+      const purge = typeof own.autoPurgeCompleted === 'boolean' ? own.autoPurgeCompleted : value.autoPurgeCompleted === true
+      const goal = typeof own.subagentGoalMode === 'boolean' ? own.subagentGoalMode : value.subagentGoalMode === true
+      const subject = typeof own.meaningfulSubject === 'boolean' ? own.meaningfulSubject : value.meaningfulSubject !== false
+      const resume = typeof own.resumeInterrupted === 'boolean' ? own.resumeInterrupted : value.resumeInterrupted !== false
 
       const mark = (on) => react.createElement(
         'span',
@@ -1352,16 +1427,18 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      const setShared = (patch) => { void write(remote, patch) }
+      // One write path for the whole panel: an entry in the sessions column,
+      // never the shared row. The settings page is the only thing that writes
+      // defaults, which is what makes "this conversation only" true.
+      const setOwn = (entry) => { void write(remote, {}, { entry }) }
 
       return react.createElement(
         'div',
         { className: 'td-panel', role: 'menu', 'aria-label': t('panel.title') },
-        react.createElement('div', { className: 'td-panel__title' }, t('panel.title')),
         picker('policy', 'panel.reusePolicy', 'panel.reusePolicyDesc', policy, [
           { value: 'reuse', labelKey: 'panel.policy.reuse' },
           { value: 'new', labelKey: 'panel.policy.new' },
-        ], (next) => setShared({ reusePolicy: next }), canWrite),
+        ], (next) => setOwn({ reusePolicy: next }), canWrite),
         // Per-conversation, not saved into the shared column: the settings page
         // holds the value new conversations inherit, and this one overrides it for
         // the conversation you are in — which is the only place the distinction is
@@ -1369,11 +1446,11 @@ window.__ModuleLoader__.load({
         picker('stance', 'panel.dispatchMode', 'panel.dispatchModeDesc', stance, [
           { value: 'A', labelKey: 'panel.modeA' },
           { value: 'B', labelKey: 'panel.modeB' },
-        ], (next) => { void write(remote, {}, { entry: { dispatchMode: next } }) }, canWrite),
-        item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setShared({ autoPurgeCompleted: !purge }), canWrite),
-        item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setShared({ resumeInterrupted: !resume }), canWrite),
-        item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setShared({ subagentGoalMode: !goal }), canWrite),
-        item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setShared({ meaningfulSubject: !subject }), canWrite),
+        ], (next) => setOwn({ dispatchMode: next }), canWrite),
+        item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setOwn({ autoPurgeCompleted: !purge }), canWrite),
+        item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setOwn({ resumeInterrupted: !resume }), canWrite),
+        item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setOwn({ subagentGoalMode: !goal }), canWrite),
+        item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setOwn({ meaningfulSubject: !subject }), canWrite),
         ...(store.writeError !== ''
           ? [react.createElement('div', { key: 'err', className: 'td-panel__error' }, `${t('panel.saveFailed')}: ${store.writeError}`)]
           : []),
@@ -1408,6 +1485,21 @@ window.__ModuleLoader__.load({
      * is "what is each agent burning, and on which model" — the spend column is
      * half an answer without it.
      */
+    /**
+     * One block heading. The note is the count, because the first thing anyone
+     * asked this surface was "how many subagents are there" and a table of rows
+     * makes you count them by eye.
+     */
+    function Section (props) {
+      const { t, nameKey, note } = props
+      return react.createElement(
+        'div',
+        { className: 'td-sec' },
+        react.createElement('span', { className: 'td-sec__name' }, t(nameKey)),
+        note === '' ? null : react.createElement('span', { className: 'td-sec__note' }, note),
+      )
+    }
+
     function SubagentRows (props) {
       const { t, rows, width, onPick } = props
       const visible = visibleColumns(width)
@@ -1437,13 +1529,86 @@ window.__ModuleLoader__.load({
         },
         ...visible.map((column) => react.createElement('div', {
           key: column,
-          className: `td-cell${column === 'task' ? ' td-cell--task' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+          className: `td-cell${column === 'agent' ? ' td-cell--agent' : ''}${column === 'doing' ? ' td-cell--doing' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
           title: row.cells[column],
         }, column === 'index' ? String(index + 1) : row.cells[column])),
       ))
       return react.createElement('div', null, header, ...body)
     }
 
+
+    /**
+     * The task board as rows. Four columns, fixed order, no responsive dropping:
+     * every one of them answers a question the board exists to answer, and the
+     * narrowest useful width still fits them.
+     */
+    function TaskRows (props) {
+      const { t, tasks, width } = props
+      if (tasks.length === 0) {
+        return react.createElement('div', { className: 'td-empty' }, t('view.tasksEmpty'))
+      }
+      const w = Number.isFinite(width) && width > 0 ? width : 720
+      const showOwner = w >= 520
+      const showBlocked = w >= 700
+      const columns = ['id', 'subject', 'status']
+      if (showOwner) columns.push('owner')
+      if (showBlocked) columns.push('blocked')
+      const fractions = { id: 12, subject: 48, status: 14, owner: 14, blocked: 12 }
+      const floors = { id: 62, subject: 96, status: 58, owner: 60, blocked: 62 }
+      const gap = 12
+      const padding = 0
+      const content = Math.max(0, w - padding - gap * Math.max(0, columns.length - 1))
+      const minTotal = columns.reduce((sum, key) => sum + floors[key], 0)
+      const fracTotal = columns.reduce((sum, key) => sum + fractions[key], 0)
+      const template = columns.map((key) => {
+        const px = content <= minTotal
+          ? Math.max(0, Math.round((fractions[key] / fracTotal) * content))
+          : floors[key] + Math.round((fractions[key] / fracTotal) * (content - minTotal))
+        return `${px}px`
+      }).join(' ')
+      const header = react.createElement(
+        'div',
+        { className: 'td-task', style: { gridTemplateColumns: template } },
+        ...columns.map((key) => react.createElement('div', {
+          key,
+          className: 'td-task__cell td-task__status',
+          style: { opacity: '.62' },
+        }, t(`task.col.${key}`))),
+      )
+      const body = tasks.map((task) => react.createElement(
+        'div',
+        {
+          key: task.id,
+          className: 'td-task',
+          'data-status': task.status,
+          style: { gridTemplateColumns: template },
+        },
+        ...columns.map((key) => {
+          if (key === 'id') {
+            return react.createElement('div', { key, className: 'td-task__cell td-task__status', title: task.id }, task.id)
+          }
+          if (key === 'subject') {
+            return react.createElement('div', { key, className: 'td-task__cell td-task__subject', title: task.subject }, task.subject)
+          }
+          if (key === 'status') {
+            return react.createElement('div', {
+              key,
+              className: 'td-task__cell td-task__status',
+              'data-open': task.status === 'completed' ? 'false' : 'true',
+            }, t(`task.status.${task.status}`))
+          }
+          if (key === 'owner') {
+            return react.createElement('div', { key, className: 'td-task__cell td-task__owner' }, task.owner === '' ? '—' : task.owner)
+          }
+          return react.createElement('div', {
+            key,
+            className: 'td-task__cell td-task__status',
+            title: task.blocked.join(', '),
+          }, task.blocked.length === 0 ? '—' : task.blocked.join(', '))
+        }),
+      ))
+      return react.createElement('div', null, header, ...body)
+    }
 
     /**
      * The per-row route editor: applies to this agent only, stored in `sessions`.
@@ -1560,6 +1725,47 @@ window.__ModuleLoader__.load({
       const doing = best.record.doing
       return typeof doing === 'string' && doing.trim() !== '' ? doing.trim() : undefined
     }
+    /**
+     * The task board, read from the Lead session's `agentTeam` projection.
+     *
+     * `deleted` rows are dropped here rather than in the view: the host keeps them
+     * in the projection for a while after the delete, and a struck-through row
+     * that is already gone from the board is a ghost. `showDone === false` keeps
+     * only what is still open.
+     */
+    function readTasks (sessionId, showDone = true) {
+      if (typeof sessionId !== 'string' || sessionId === '' || projectionSource === undefined) return []
+      let values
+      try {
+        values = projectionSource(sessionId)
+      } catch {
+        return []
+      }
+      if (values === null || typeof values !== 'object') return []
+      const team = values.agentTeam
+      if (team === null || typeof team !== 'object' || !Array.isArray(team.tasks)) return []
+      const out = []
+      for (const task of team.tasks) {
+        if (task === null || typeof task !== 'object') continue
+        if (typeof task.id !== 'string' || task.id === '') continue
+        const status = typeof task.status === 'string' ? task.status : 'pending'
+        if (status === 'deleted') continue
+        if (status === 'completed' && showDone === false) continue
+        const blocked = Array.isArray(task.blockedBy)
+          ? task.blockedBy.filter((entry) => typeof entry === 'string' && entry !== '')
+          : []
+        out.push({
+          id: task.id,
+          subject: typeof task.subject === 'string' && task.subject !== '' ? task.subject : task.id,
+          status,
+          owner: typeof task.ownerName === 'string' ? task.ownerName : '',
+          blocked,
+          ready: task.ready === true,
+        })
+      }
+      return out
+    }
+
     function readRows (sessionId, now, showDone = true) {
       if (typeof sessionId !== 'string' || sessionId === '' || projectionSource === undefined) return []
       let values
@@ -1613,8 +1819,8 @@ window.__ModuleLoader__.load({
         if (!running && showDone === false) continue
         const cells = rowCells({
           index: rows.length + 1,
-          task: doing,
-          subject: name,
+          agent: name,
+          doing,
           model,
           usage,
           stats,
@@ -1622,7 +1828,7 @@ window.__ModuleLoader__.load({
           running,
           now,
         })
-        rows.push({ id, name, cells, model, running })
+        rows.push({ id, name, doing, cells, model, running })
       }
       return rows
     }
@@ -1712,12 +1918,16 @@ window.__ModuleLoader__.load({
         void refresh(remote, sessionId)
       }, [sessionId])
 
-      const rows = readRows(sessionId, store.now, store.value.showCompletedInPanel !== false)
+      const showDoneNow = store.value.showCompletedInPanel !== false
+      const rows = readRows(sessionId, store.now, showDoneNow)
+      const tasks = readTasks(sessionId, showDoneNow)
       const ready = store.phase === 'ready'
       const value = store.value
       const on = ready && dispatchOnOf(store.sessions, sessionId, value.defaultDispatchOn)
       const showDone = ready && value.showCompletedInPanel !== false
       const redispatch = ready && value.redispatchNudge !== false
+      const liveCount = rows.filter((row) => row.running === true).length
+      const openTasks = tasks.filter((task) => task.status !== 'completed').length
       const picked = store.routeFor === undefined ? undefined : rows.find((row) => row.id === store.routeFor)
       // The bar is the only place these live on this surface. Both are things a
       // row cannot tell you by looking, so they belong next to the table rather
@@ -1770,7 +1980,22 @@ window.__ModuleLoader__.load({
         react.createElement(
           'div',
           { className: 'td-view__body' },
+          react.createElement(Section, {
+            t,
+            nameKey: 'view.agents',
+            note: liveCount === 0
+              ? t('view.agentsIdle').replace('{n}', String(rows.length))
+              : t('view.agentsCount').replace('{n}', String(rows.length)).replace('{live}', String(liveCount)),
+          }),
           react.createElement(SubagentRows, { t, rows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
+          react.createElement(Section, {
+            t,
+            nameKey: 'view.tasks',
+            note: openTasks === tasks.length
+              ? t('view.tasksIdle').replace('{n}', String(tasks.length))
+              : t('view.tasksCount').replace('{n}', String(tasks.length)).replace('{open}', String(openTasks)),
+          }),
+          react.createElement(TaskRows, { t, tasks, width }),
         ),
       )
     }
@@ -1924,16 +2149,42 @@ window.__ModuleLoader__.load({
         )
       }
 
-      const group = (titleKey, fields) => react.createElement(
+      const group = (titleKey, fields, descKey) => react.createElement(
         'div',
         { className: 'td-form__group' },
         react.createElement('div', { className: 'td-form__legend' }, t(titleKey)),
+        // The policy block is the one place where "defaults, not live values" has
+        // to be said out loud: every field below looks like it is in force right
+        // now, and the shortcut panel is where the live value for a conversation
+        // actually lives.
+        descKey === undefined
+          ? null
+          : react.createElement('div', { className: 'td-form__legenddesc' }, t(descKey)),
         ...fields,
+      )
+
+      // Two real anchors, not click handlers: people copy these links into issues
+      // and chat threads, and a right-click has to offer "copy link address".
+      const promo = react.createElement(
+        'div',
+        { className: 'td-form__promo' },
+        react.createElement('a', {
+          href: 'https://github.com/yyyyyyyywsy/dsh-team-dispatch',
+          target: '_blank',
+          rel: 'noreferrer noopener',
+        }, t('promo.star')),
+        react.createElement('span', null, '·'),
+        react.createElement('a', {
+          href: 'https://github.com/yyyyyyyywsy/dsh-team-dispatch/issues',
+          target: '_blank',
+          rel: 'noreferrer noopener',
+        }, t('promo.issue')),
       )
 
       return react.createElement(
         'div',
         { className: 'td-form' },
+        promo,
         snapshot.status === 'loading'
           ? react.createElement('div', { className: 'td-empty' }, t('chip.loading'))
           : null,
@@ -1944,7 +2195,7 @@ window.__ModuleLoader__.load({
           react.createElement(Field, { key: 'dispatchMode', t, name: 'dispatchMode' }, select('dispatchMode', value.dispatchMode, ['A', 'B'])),
           react.createElement(Field, { key: 'reusePolicy', t, name: 'reusePolicy' },
             choice('reusePolicy', policy, ['reuse', 'new'], 'field.reusePolicy')),
-        ]),
+        ], 'group.policy.desc'),
         group('group.runtime', [
           react.createElement(Field, { key: 'subagentModel', t, name: 'subagentModel' },
             modelSelect('subagentModel', value.subagentModel)),

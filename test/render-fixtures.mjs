@@ -628,6 +628,14 @@ async function shoot (name, html, width, height, fullPage = true) {
   noteSettingsCoverage(html)
   const body = `<div class="stage"><h3>设置页 · 智能体调度 · 四组（含自动清理五项）</h3>${html}</div>`
   await shoot('settings-section', page(body), 760, 1400)
+// 设置页顶部那条 Star / issue：链接是给用户复制到 issue 和群里的，所以既要
+// 文案在，也要 href 真的是完整地址、带 rel 防护。
+{
+  const html = readFileSync(join(out, 'settings-section.html'), 'utf8')
+  if (!html.includes('点个 Star')) fail('设置页顶部没有 Star 提示行')
+  if (!html.includes('https://github.com/yyyyyyyywsy/dsh-team-dispatch/issues')) fail('设置页顶部没有提 issue 的链接')
+  if (!html.includes('rel="noreferrer noopener"')) fail('外链没带 rel=noreferrer noopener')
+}
 }
 
 // 4) 侧栏 tab：空状态 + 三条横条（三个断点）
@@ -643,7 +651,20 @@ async function shoot (name, html, width, height, fullPage = true) {
     { id: 'child-c', createdAt: T0 + 120000, mode: 'continuable', name: 't3', label: '写 UI 单测并跑通 122 项断言' },
   ]
   const projections = {
-    'session-fixture': { subagentCatalog: catalog },
+    'session-fixture': {
+      subagentCatalog: catalog,
+      // 任务板是第二块。四条覆盖三种状态加一条被依赖挡着的：
+      // 有 owner 的进行中、没人认领的待办、已完成、已删除（readTasks 要丢掉它）。
+      agentTeam: {
+        enabled: true,
+        tasks: [
+          { id: 'task-7', revision: 3, subject: '修 client.js 的投影读取形状', description: '', status: 'in_progress', ownerName: 't1', blockedBy: [], writeScopes: ['client.js'], ready: true, writeScopeWarnings: [] },
+          { id: 'task-8', revision: 1, subject: '重出截图并目视两块', description: '', status: 'pending', blockedBy: ['task-7'], writeScopes: [], ready: false, writeScopeWarnings: [] },
+          { id: 'task-9', revision: 2, subject: '补 README 的两块说明', description: '', status: 'completed', ownerName: 't2', blockedBy: [], writeScopes: ['README.md'], ready: false, writeScopeWarnings: [] },
+          { id: 'task-6', revision: 4, subject: '已经删掉的那条', description: '', status: 'deleted', blockedBy: [], writeScopes: [], ready: false, writeScopeWarnings: [] },
+        ],
+      },
+    },
     'child-a': {
       // 宿主真实投影：tokenUsage 四个桶在顶层，不再套 totals/last；
       // 轮数与步数在独立的 sessionStats 里。

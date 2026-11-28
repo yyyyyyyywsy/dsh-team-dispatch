@@ -25,7 +25,6 @@ h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
 .td-chip__button[data-disabled='true']:hover{background:transparent}
 .td-chip__button[data-disabled='true'] .td-icon{opacity:.4}
 .td-panel{position:absolute;right:0;bottom:calc(100% + 8px);z-index:60;width:320px;max-height:min(70vh,540px);overflow-y:auto;overscroll-behavior:contain;padding:8px;border-radius:10px;background:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e));border:1px solid var(--dsh-border,rgba(127,127,127,.25));box-shadow:0 10px 30px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:2px}
-.td-panel__title{font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6;padding:4px 8px 6px}
 .td-panel__row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;text-align:left;cursor:pointer}
 .td-panel__row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
 .td-panel__row[disabled]{cursor:not-allowed;opacity:.55}
@@ -80,11 +79,27 @@ h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
 .td-row__head{height:26px;cursor:default;font-size:11px;opacity:.62;letter-spacing:.02em}
 .td-row__head:hover{background:transparent}
 .td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
-.td-cell--task{font-size:13px}
+.td-cell--agent{font-size:13px;font-weight:600}
+.td-cell--doing{font-size:13px}
 .td-cell--model{opacity:.82}
 .td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
 .td-row__head .td-cell--num{text-align:right}
 .td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7}
+/* Two blocks, one surface: the agents above, the task board below. The heading
+   carries the counts because "how many subagents are there" was a question the
+   table could not answer without counting rows. */
+.td-sec{display:flex;align-items:baseline;gap:8px;padding:12px 0 4px;flex:none}
+.td-sec:first-child{padding-top:2px}
+.td-sec__name{font-size:12px;font-weight:600;opacity:.9}
+.td-sec__note{font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+.td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-task[data-status='completed']{opacity:.5}
+.td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}
+.td-task__cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:17px}
+.td-task__subject{font-size:12.5px}
+.td-task__owner{opacity:.82}
+.td-task__status{font-size:11px;opacity:.72}
+.td-task__status[data-open='true']{opacity:.95}
 .td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
 .td-route__row{display:flex;align-items:center;gap:8px}
@@ -93,6 +108,12 @@ h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
 .td-form{display:flex;flex-direction:column;gap:18px;padding:2px 0 24px}
 .td-form__group{display:flex;flex-direction:column;gap:2px}
 .td-form__legend{font-size:12px;font-weight:600;padding:0 0 6px;opacity:.9}
+.td-form__legenddesc{font-size:11px;line-height:1.45;opacity:.62;padding:0 0 8px}
+/* Quiet, one line, above everything else: it is a nudge, not a setting. */
+.td-form__promo{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.62;padding:0 0 12px}
+.td-form__promo a{color:inherit;text-decoration:none}
+.td-form__promo a:hover{opacity:1;text-decoration:underline}
+.td-form__promo span{opacity:.5}
 .td-form__field{display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-form__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .td-form__label{font-size:13px}
@@ -127,5 +148,5 @@ h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;
     <div style="padding-top:460px"><h3>右键快捷面板（复用策略单选，选中「始终新派」）</h3>
       <!-- 面板是 .td-panel{right:0;bottom:calc(100% + 8px)}，往 chip 的右上方翻。真实界面里
            图标就在输入框右端、面板往上弹，夹具得给上方留够高度，否则面板顶被裁掉。 -->
-      <div class="row" style="justify-content:flex-end;padding-right:16px"><span class="td-chip"><button type="button" class="td-chip__button" data-on="true" data-disabled="false" aria-checked="true" aria-label="本会话派发已开启" title="本会话派发已开启" aria-checked="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="on"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button><div class="td-panel" aria-label="派发快捷设置"><div class="td-panel__title">派发快捷设置</div><label class="td-panel__pick"><span class="td-panel__pickhead"><span class="td-panel__picklabel">子代理复用策略</span><span class="td-panel__sub">长期策略，对所有会话生效</span></span><select class="td-panel__select" aria-label="子代理复用策略" value="new"><option value="reuse">优先复用已有的子代理</option><option selected value="new">始终新派子代理</option></select></label><label class="td-panel__pick"><span class="td-panel__pickhead"><span class="td-panel__picklabel">本会话派发模式</span><span class="td-panel__sub">只影响这个对话；新对话沿用设置页的默认值</span></span><select class="td-panel__select" aria-label="本会话派发模式" value="A"><option selected value="A">A · 全部派给团队</option><option value="B">B · 主代理也占一条</option></select></label><button type="button" class="td-panel__row" title="长期策略，收工后把完成的任务从板上删掉" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>自动清理已完成任务</span><span class="td-panel__sub">长期策略，收工后把完成的任务从板上删掉</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="长期策略，出错中断先发消息让它继续，不开则由你接手" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>子代理中断后先救它</span><span class="td-panel__sub">长期策略，出错中断先发消息让它继续，不开则由你接手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><button type="button" class="td-panel__row" title="长期策略，派发时要求子代理先定目标再动手" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>为子代理开启目标模式</span><span class="td-panel__sub">长期策略，派发时要求子代理先定目标再动手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="长期策略，不要用 t1/t2 这类编号当名字" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>要求子代理用有意义的名字</span><span class="td-panel__sub">长期策略，不要用 t1/t2 这类编号当名字</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><div class="td-panel__footer"><button type="button" class="td-panel__row td-panel__row--footer">进入详细设置</button></div></div></span></div></div>
+      <div class="row" style="justify-content:flex-end;padding-right:16px"><span class="td-chip"><button type="button" class="td-chip__button" data-on="true" data-disabled="false" aria-checked="true" aria-label="本会话派发已开启" title="本会话派发已开启" aria-checked="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="on"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button><div class="td-panel" aria-label="派发快捷设置"><label class="td-panel__pick"><span class="td-panel__pickhead"><span class="td-panel__picklabel">子代理复用策略</span><span class="td-panel__sub">这个对话里派发时怎么挑人</span></span><select class="td-panel__select" aria-label="子代理复用策略" value="new"><option value="reuse">优先复用已有的子代理</option><option selected value="new">始终新派子代理</option></select></label><label class="td-panel__pick"><span class="td-panel__pickhead"><span class="td-panel__picklabel">本会话派发模式</span><span class="td-panel__sub">这个对话用哪种派发模式</span></span><select class="td-panel__select" aria-label="本会话派发模式" value="A"><option selected value="A">A · 全部派给团队</option><option value="B">B · 主代理也占一条</option></select></label><button type="button" class="td-panel__row" title="收工后把完成的任务从板上删掉" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>自动清理已完成任务</span><span class="td-panel__sub">收工后把完成的任务从板上删掉</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="出错中断先发消息让它继续，不开则由你接手" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>子代理中断后先救它</span><span class="td-panel__sub">出错中断先发消息让它继续，不开则由你接手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><button type="button" class="td-panel__row" title="派发时要求子代理先定目标再动手" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>为子代理开启目标模式</span><span class="td-panel__sub">派发时要求子代理先定目标再动手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="不要用 t1/t2 这类编号当名字" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>要求子代理用有意义的名字</span><span class="td-panel__sub">不要用 t1/t2 这类编号当名字</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><div class="td-panel__footer"><button type="button" class="td-panel__row td-panel__row--footer">进入详细设置</button></div></div></span></div></div>
   </div></body></html>

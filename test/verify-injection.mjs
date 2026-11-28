@@ -182,10 +182,12 @@ console.log('\n== 断言 4：meaningfulSubject 开关翻文案 ==')
 
 // presence notice：协议段是提示词，界面不出折叠行，用户能看见的那条靠 pre-step 塞进 messages
 const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
-const PRESENCE_PREFIX = '调度协议已注入'
+// 四种触发各有开场：首轮 / 设置变了 / 你插话 / 子代理回报。第二轮的凭据说的是
+// 「你插了话 · 协议已重装」，所以按前缀钉死只认首轮那句就会漏掉后面每一条。
+const PRESENCE_PREFIX = /^(调度协议已注入|设置变了 · 协议已重装|你插了话 · 协议已重装|子代理回报 · 协议已重装|派发已打开 · 协议已注入|派发已关 · 协议不注入)/
 const presences = (decision) => (decision?.messages ?? [])
   .filter((message) => message?.source?.kind === 'plugin:team-dispatch'
-    && String(message?.source?.summary ?? '').startsWith(PRESENCE_PREFIX))
+    && PRESENCE_PREFIX.test(String(message?.source?.summary ?? '')))
 
 const bootAsChild = async (fake, messages, step) => fake.ctx.run(
   'agent/pre-step',
@@ -209,7 +211,7 @@ console.log('\n== 断言 5：presence 每轮一条，且带当前配置 ==')
   check('source.kind 是 plugin:team-dispatch', first[0]?.source?.kind === 'plugin:team-dispatch', first[0]?.source?.kind)
   check('source.form 是 notice', first[0]?.source?.form === 'notice', first[0]?.source?.form)
   const summary = String(first[0]?.source?.summary ?? '')
-  check('summary 以「调度协议已注入」开头', summary.startsWith(PRESENCE_PREFIX), summary)
+  check('首轮 summary 以「调度协议已注入」开头', summary.startsWith('调度协议已注入'), summary)
   check('summary 不超过 120 字', summary.length <= 120, String(summary.length))
   const presenceText = String(first[0]?.content?.[0]?.text ?? '')
   check('文本含四条硬门槛', ['team_task_create', 'write_scopes', 'expected_revision', 'delete'].every((word) => presenceText.includes(word)), presenceText.slice(0, 80))

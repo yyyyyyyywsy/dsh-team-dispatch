@@ -163,22 +163,22 @@ console.log('\n== 列宽：九个比例分完内容盒，窄了按「步数→�
   }
 
   check('640px 九列全在', ui.visibleColumns(640).length === 9, String(ui.visibleColumns(640).length))
-  check('639px 先掉步数', ui.visibleColumns(639).join(',') === 'index,task,subject,model,spend,duration,cache,turns',
+  check('639px 先掉步数', ui.visibleColumns(639).join(',') === 'index,agent,doing,model,spend,duration,cache,turns',
     ui.visibleColumns(639).join(','))
-  check('599px 再掉轮数', ui.visibleColumns(599).join(',') === 'index,task,subject,model,spend,duration,cache',
+  check('599px 再掉轮数', ui.visibleColumns(599).join(',') === 'index,agent,doing,model,spend,duration,cache',
     ui.visibleColumns(599).join(','))
-  check('559px 再掉缓存命中', ui.visibleColumns(559).join(',') === 'index,task,subject,model,spend,duration',
+  check('559px 再掉缓存命中', ui.visibleColumns(559).join(',') === 'index,agent,doing,model,spend,duration',
     ui.visibleColumns(559).join(','))
-  check('519px 再掉模型', ui.visibleColumns(519).join(',') === 'index,task,subject,spend,duration',
+  check('519px 再掉模型', ui.visibleColumns(519).join(',') === 'index,agent,doing,spend,duration',
     ui.visibleColumns(519).join(','))
-  check('479px 再掉耗时', ui.visibleColumns(479).join(',') === 'index,task,subject,spend',
+  check('479px 再掉耗时', ui.visibleColumns(479).join(',') === 'index,agent,doing,spend',
     ui.visibleColumns(479).join(','))
 
   // 认人认活的那四列任何时候都不能消失，否则一行看不出是谁在做哪件事。
-  const neverDrop = ['index', 'task', 'subject', 'spend']
+  const neverDrop = ['index', 'agent', 'doing', 'spend']
   for (const width of [640, 600, 560, 520, 480, 400, 320, 200]) {
     const visible = ui.visibleColumns(width)
-    check(`${width}px 编号/任务/主题/花费仍在`,
+    check(`${width}px 编号/子智能体/在做什么/花费仍在`,
       neverDrop.every((column) => visible.includes(column)), visible.join(','))
   }
 
@@ -305,8 +305,8 @@ console.log('\n== 一行九格：顺序固定，字段缺失显示「—」 ==')
 {
   const cells = ui.rowCells({
     index: 1,
-    task: '取证 header overflow',
-    subject: 't1',
+    agent: 't1',
+    doing: '取证 header overflow',
     model: 'deepseek-v4.1-flash',
     usage: { totals: { uncachedInputTokens: 1000, outputTokens: 100, cacheReadTokens: 500, cacheWriteTokens: 0 }, last: { turn: 3, step: 7 } },
     timing: { settledMs: 2000 },
@@ -317,8 +317,8 @@ console.log('\n== 一行九格：顺序固定，字段缺失显示「—」 ==')
   check('九格齐', Object.keys(cells).length === 9, String(Object.keys(cells).length))
   check('列序固定', Object.keys(cells).join(',') === ui.COLUMNS.join(','), Object.keys(cells).join(','))
   check('编号', cells.index === '1')
-  check('任务', cells.task === '取证 header overflow')
-  check('主题', cells.subject === 't1')
+  check('在做什么', cells.doing === '取证 header overflow')
+  check('子智能体', cells.agent === 't1')
   check('模型原样显示', cells.model === 'deepseek-v4.1-flash', cells.model)
   check('轮数取 last.turn', cells.turns === '3', cells.turns)
   check('步数取 last.step', cells.steps === '7', cells.steps)
@@ -359,11 +359,11 @@ console.log('\n== 一行九格：顺序固定，字段缺失显示「—」 ==')
   check('耗时', cells.duration === '2.0s', cells.duration)
   check('缺 model 时「—」', empty.model === '—', empty.model)
   check('model 传空串也是「—」', ui.rowCells({ index: 3, model: '   ' }).model === '—')
-  check('缺文本时「—」', empty.task === '—' && empty.subject === '—')
+  check('缺文本时「—」', empty.agent === '—' && empty.doing === '—')
 
   checkExport('client 与 ui 的行一致', 'rowCells',
-    (fn) => JSON.stringify(fn({ index: 1, task: 'a', subject: 'b', model: 'm', usage: undefined }))
-      === JSON.stringify(ui.rowCells({ index: 1, task: 'a', subject: 'b', model: 'm' })))
+    (fn) => JSON.stringify(fn({ index: 1, agent: 'a', doing: 'b', model: 'm', usage: undefined }))
+      === JSON.stringify(ui.rowCells({ index: 1, agent: 'a', doing: 'b', model: 'm' })))
 }
 
 console.log('\n== sessions 列：读写两侧同一套短键 ==')
