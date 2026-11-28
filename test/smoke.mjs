@@ -1,0 +1,705 @@
+/**
+ * Smoke test for dsh-team-dispatch — unit level, no DSH install needed.
+ *
+ * It builds a fake cordis context, mounts the plugin, and drives the real hooks
+ * with fake tool executions. Everything asserted here is the same code the host
+ * runs, so a green run means the gates behave; it does not prove the host calls
+ * them (that is what the post-install checklist in README.md is for).
+ *
+ *   node 工具/smoke.mjs
+ */
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const PLUGIN = join(HERE, '..')
+
+const { apply, __internals } = await import(`file:///${PLUGIN.replace(/\\/g, '/')}/index.js`)
+const { PROTOCOL_SECTION, CODE, PROTOCOL_ORDER } = await import(`file:///${PLUGIN.replace(/\\/g, '/')}/src/protocol.js`)
+
+let passed = 0
+let failed = 0
+
+function check (label, condition, detail) {
+  if (condition) {
+    passed += 1
+    console.log(`  ok   ${label}`)
+  } else {
+    failed += 1
+    console.log(`  FAIL ${label}${detail === undefined ? '' : ` — ${detail}`}`)
+  }
+}
+
+/** A cordis context with just enough surface for the plugin. */
+function fakeContext () {
+  const handlers = new Map()
+  const sections = []
+  const tools = new Map()
+  const logs = []
+  const ctx = {
+    logger: {
+      info: (...args) => logs.push(['info', args]),
+      warn: (...args) => logs.push(['warn', args]),
+    },
+    on (event, handler) {
+      if (!handlers.has(event)) handlers.set(event, [])
+      handlers.get(event).push(handler)
+    },
+    inject (deps, callback) {
+      const child = {
+        systemPrompt: {
+          section (definition) {
+            sections.push(definition)
+            return () => {}
+          },
+        },
+        tools: {
+          register (definition) {
+            tools.set(definition.name, definition)
+            return () => tools.delete(definition.name)
+          },
+        },
+        effect (factory) {
+          const disposer = factory()
+          return typeof disposer === 'function' ? disposer : () => {}
+        },
+      }
+      callback(child)
+    },
+    async run (event, ...args) {
+      const list = handlers.get(event) ?? []
+      const next = async () => ({ kind: 'allow' })
+      let decision = await next()
+      for (const handler of list) {
+        // Each handler is handed the previous decision through `next`, exactly
+        // like the host's middleware chain.
+        let called = false
+        decision = await handler(...args, async () => {
+          called = true
+          return decision
+        })
+        if (!called && decision === undefined) decision = { kind: 'allow' }
+      }
+      return decision
+    },
+  }
+  return { ctx, handlers, sections, tools, logs }
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'team-dispatch-'))
+const metricsPath = join(dir, 'metrics.jsonl')
+const rosterPath = join(dir, 'agent-roster.md')
+const backupDir = join(dir, 'backup')
+
+const config = {
+  enabled: true,
+  mode: 'enforce',
+  rosterPath,
+  metricsPath,
+  rosterBackupDir: backupDir,
+  maxBlockedPerTurn: 3,
+  litterNudges: true,
+  redispatchNudge: true,
+  reusePolicy: 'reuse',
+  autoPurgeCompleted: true,
+  purgeTiming: 'next-turn',
+  purgeNudgeLimit: 2,
+  showCompletedInPanel: false,
+  purgeArchive: true,
+}
+
+const { ctx, sections, tools } = fakeContext()
+apply(ctx, config)
+
+const ledgerLines = () => {
+  if (!existsSync(metricsPath)) return []
+  return readFileSync(metricsPath, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+}
+
+/** Run one tool call through the pre-execute chain. */
+async function callTool (name, args, sessionId = 'sess-1') {
+  return ctx.run('tools/pre-execute', { name, arguments: args, agent: { id: sessionId }, callId: `c-${Math.random()}` })
+}
+
+/** Feed a tool result through post-execute. */
+async function resultOf (name, args, result, sessionId = 'sess-1') {
+  return ctx.run('tools/post-execute', { name, arguments: args, agent: { id: sessionId } }, result)
+}
+
+console.log('\n== 注册 ==')
+check('protocol 段已注册', sections.length === 1, `sections=${sections.length}`)
+check('protocol 段名正确', sections[0]?.name === PROTOCOL_SECTION, sections[0]?.name)
+check('protocol order=210（早于 fast-mode 520）', sections[0]?.order === PROTOCOL_ORDER && PROTOCOL_ORDER === 210)
+check('注入文本非空且有工具说明', typeof sections[0]?.text() === 'string' && sections[0].text().includes('team_task_create'))
+check('注入文本含三条例外', sections[0].text().includes('真实依赖') && sections[0].text().includes('共用外部状态'))
+// 60 行是旧基线；加进「连续派发」与「子代理中断」两段之后实际到 60，没有余量了。
+// 放宽到 72 行：仍要拦得住「无限往 prompt 里堆字」，但不再因为一条好规则被顶爆。
+const PROTOCOL_LINE_CEILING = 72
+check(`注入文本 ≤${PROTOCOL_LINE_CEILING} 行`, sections[0].text().split('\n').length <= PROTOCOL_LINE_CEILING, `${sections[0].text().split('\n').length} 行`)
+check('team_serial_ack 已注册', tools.has('team_serial_ack'))
+check('team_roster 已注册', tools.has('team_roster'))
+
+console.log('\n== 注入内容随选项变化（用户 m05041 / m05104） ==')
+{
+  // The section text is a function, so it must be re-read on every assembly.
+  // A constant string would make every switch below look broken for good.
+  const at = (overrides) => {
+    const live = { ...config, ...overrides }
+    const fake = fakeContext()
+    apply(fake.ctx, live)
+    // `enabled=false` returns before registering anything, so "no section" is
+    // the same promise as "empty string" — the prompt pays nothing either way.
+    const section = fake.sections[0]
+    return section === undefined ? '' : section.text({ agent: { id: 'sess-1' } })
+  }
+  const reuse = at({ reusePolicy: 'reuse' })
+  const fresh = at({ reusePolicy: 'new' })
+  check('reusePolicy=reuse → 写「复用优先」', reuse.includes('## 复用优先') && !reuse.includes('## 每次新派'))
+  check('reusePolicy=new → 写「每次新派」且不再催复用',
+    fresh.includes('## 每次新派') && !fresh.includes('## 复用优先'),
+    `hasReuseSection=${fresh.includes('## 复用优先')}`)
+  check('两版都含主动的「连续派发」规则',
+    reuse.includes('## 连续派发') && fresh.includes('## 连续派发'))
+
+  const noisy = at({ litterNudges: true, purgeTiming: 'next-turn' })
+  const quiet = at({ litterNudges: false, purgeTiming: 'off' })
+  check('提醒全开时不写「关掉的提醒」', !noisy.includes('## 本会话关掉的提醒'))
+  check('提醒关掉时明写关了什么',
+    quiet.includes('## 本会话关掉的提醒')
+      && quiet.includes('催收提醒') && quiet.includes('催删提醒'))
+
+  const cap3 = at({ maxBlockedPerTurn: 3 })
+  const cap7 = at({ maxBlockedPerTurn: 7 })
+  check('拦截上限写进注入文本', cap3.includes('每轮最多拦 3 次') && cap7.includes('每轮最多拦 7 次'),
+    `${cap3.match(/每轮最多拦 \d+ 次/)?.[0]} / ${cap7.match(/每轮最多拦 \d+ 次/)?.[0]}`)
+  check('t1/t2/t3 命名不再与 meaningfulSubject 打架',
+    !reuse.includes('代理名用 t1/t2/t3') && !fresh.includes('代理名用 t1/t2/t3'))
+
+  // meaningfulSubject 自己是 addendum 的事，但它必须跟着开关走。
+  const named = at({ meaningfulSubject: true })
+  const unnamed = at({ meaningfulSubject: false })
+  check('meaningfulSubject=true → 有「子代理要有名字」',
+    named.includes('## 子代理要有名字') && !unnamed.includes('## 子代理要有名字'))
+
+  // resumeInterrupted: 开=先 send_message 救回来，关=主对话接手。
+  const rescue = at({ resumeInterrupted: true })
+  const takeover = at({ resumeInterrupted: false })
+  check('resumeInterrupted=true → 先救它',
+    rescue.includes('## 子代理中断：先救它') && !rescue.includes('## 子代理中断：主对话接手'))
+  check('resumeInterrupted=false → 主对话接手',
+    takeover.includes('## 子代理中断：主对话接手') && !takeover.includes('## 子代理中断：先救它'))
+  check('救它的规则指明了 send_message 与接手时机',
+    rescue.includes('send_message') && rescue.includes('主对话接手'))
+
+  // The kill switch still wins over everything above.
+  const off = at({ enabled: false })
+  check('enabled=false → 注入空串', off === '', JSON.stringify(off.slice(0, 40)))
+  const perSessionOff = at({ sessions: JSON.stringify({ 'sess-1': { dispatchOn: false } }) })
+  check('本会话 dispatchOn=false → 注入空串', perSessionOff === '', JSON.stringify(perSessionOff.slice(0, 40)))
+}
+
+console.log('\n== 子代理继承派发它的会话（用户 m05041） ==')
+{
+  // A subagent's own id has no entry; the parent id is the one a panel write
+  // reaches. Without the walk, "this conversation is off" was a lie for every
+  // subagent it dispatched.
+  const sessions = JSON.stringify({ 'conv-parent': { dispatchOn: false } })
+  const fake = fakeContext()
+  apply(fake.ctx, { ...config, sessions })
+  const asChild = fake.sections[0].text({
+    agent: { id: 'a1b2c3d4-bare-uuid', session: { header: { origin: 'subagent', parentSession: 'conv-parent' } } },
+  })
+  check('父会话关着 → 子代理也不注入', asChild === '', JSON.stringify(asChild.slice(0, 40)))
+  const asParent = fake.sections[0].text({ agent: { id: 'conv-parent' } })
+  check('父会话自己也不注入', asParent === '', JSON.stringify(asParent.slice(0, 40)))
+  const asOther = fake.sections[0].text({ agent: { id: 'conv-other' } })
+  check('别的会话照常注入', asOther.includes('## 连续派发'), `len=${asOther.length}`)
+
+  // Two levels: the grandchild must climb twice, to the topmost reachable id.
+  // The middle id's header is only knowable through the agents service, so the
+  // mock has to serve it the way the host does: `ctx.get('agents').get(id)`.
+  const nested = JSON.stringify({ 'conv-top': { dispatchOn: false } })
+  const fake2 = fakeContext()
+  const headers = {
+    'mid-uuid': { origin: 'subagent', parentSession: 'conv-top' },
+    'conv-top': {},
+  }
+  fake2.ctx.get = (name) => (name === 'agents'
+    ? { get: (id) => (headers[id] === undefined ? undefined : { session: { header: headers[id] } }) }
+    : undefined)
+  apply(fake2.ctx, { ...config, sessions: nested })
+  const grandchild = fake2.sections[0].text({
+    agent: { id: 'gc-uuid', session: { header: { origin: 'subagent', parentSession: 'mid-uuid' } } },
+  })
+  check('孙代理爬到顶层会话', grandchild === '', JSON.stringify(grandchild.slice(0, 40)))
+
+  // A cycle must terminate instead of hanging the request.
+  const cyc = fakeContext()
+  const loop = { a: { origin: 'subagent', parentSession: 'b' }, b: { origin: 'subagent', parentSession: 'a' } }
+  cyc.ctx.get = (name) => (name === 'agents'
+    ? { get: (id) => (loop[id] === undefined ? undefined : { session: { header: loop[id] } }) }
+    : undefined)
+  apply(cyc.ctx, { ...config, sessions: '{}' })
+  const circled = cyc.sections[0].text({ agent: { id: 'a', session: { header: loop.a } } })
+  check('父子指针成环时不挂死', typeof circled === 'string', typeof circled)
+}
+
+console.log('\n== 闸门 1：无任务板就 spawn ==')
+{
+  const d = await callTool('subagent', { description: 'x' })
+  check('第一次 spawn 被拒', d.kind === 'deny', d.kind)
+  check('code = TEAM_DISPATCH_REQUIRED', d.info?.code === CODE.DISPATCH_REQUIRED, d.info?.code)
+  check('reason 给出下一步', /team_task_create/.test(d.reason ?? ''))
+  const line = ledgerLines().at(-1)
+  check('台账记了 deny', line?.event === 'deny' && line?.code === CODE.DISPATCH_REQUIRED, JSON.stringify(line))
+}
+
+console.log('\n== 任务板工具不存在时不强制（Team 模式关闭）==')
+{
+  // `exec.toolSet` is step admission: a board tool absent from it is not
+  // callable, so demanding it would block every honest dispatch.
+  const toolSet = { view: () => new Map([['subagent', {}], ['team_roster', {}]]), dispose () {} }
+  const d = await ctx.run('tools/pre-execute', {
+    name: 'subagent', arguments: {}, agent: { id: 'sess-noboard' }, toolSet, callId: 'c-noboard',
+  })
+  check('板工具缺席时 spawn 放行', d.kind === 'allow', d.kind)
+  const line = ledgerLines().at(-1)
+  check('台账记 board-unavailable', line?.reason === 'board-unavailable', JSON.stringify(line))
+
+  const withBoard = { view: () => new Map([['subagent', {}], ['team_task_create', {}]]), dispose () {} }
+  const deny = await ctx.run('tools/pre-execute', {
+    name: 'subagent', arguments: {}, agent: { id: 'sess-hasboard' }, toolSet: withBoard, callId: 'c-hasboard',
+  })
+  check('板工具在册时仍然拦截', deny.kind === 'deny', deny.kind)
+
+  // The other proof: a board call came back "unknown tool".
+  await ctx.run('tools/post-execute', {
+    name: 'team_task_create', arguments: {}, agent: { id: 'sess-unknown' }, callId: 'c-unknown',
+  }, { isError: true, error: { code: 'UNKNOWN_TOOL' }, content: [{ type: 'text', text: 'unknown tool: team_task_create' }] })
+  const afterUnknown = await ctx.run('tools/pre-execute', {
+    name: 'subagent', arguments: {}, agent: { id: 'sess-unknown' }, callId: 'c-after',
+  })
+  check('板调用报 unknown tool 后放行', afterUnknown.kind === 'allow', afterUnknown.kind)
+  check('台账记了 board_missing', ledgerLines().some((line) => line.event === 'board_missing'))
+}
+
+console.log('\n== 闸门 2：write_scopes ==')
+{
+  const missing = await callTool('team_task_create', { subject: 'a', description: 'b' })
+  check('缺 write_scopes 被拒', missing.kind === 'deny' && missing.info?.code === CODE.TASK_NEEDS_SCOPE, missing.info?.code)
+  const empty = await callTool('team_task_create', { subject: 'a', description: 'b', write_scopes: [] })
+  check('空数组被拒', empty.kind === 'deny' && empty.info?.code === CODE.TASK_NEEDS_SCOPE)
+  const good = await callTool('team_task_create', { subject: 'a', description: 'b', write_scopes: ['src/x/'] })
+  check('非空数组放行', good.kind === 'allow', good.kind)
+}
+
+console.log('\n== 闸门 3：claim revision ==')
+{
+  const missing = await callTool('team_task_update', { task_id: 't', action: 'claim' })
+  check('缺 expected_revision 被拒', missing.kind === 'deny' && missing.info?.code === CODE.CLAIM_NEEDS_REVISION, missing.info?.code)
+  const zero = await callTool('team_task_update', { task_id: 't', action: 'claim', expected_revision: 0 })
+  check('传 0 被拒', zero.kind === 'deny' && zero.info?.code === CODE.CLAIM_NEEDS_REVISION)
+  const str = await callTool('team_task_update', { task_id: 't', action: 'claim', expected_revision: '3' })
+  check('传字符串被拒', str.kind === 'deny' && str.info?.code === CODE.CLAIM_NEEDS_REVISION)
+  const good = await callTool('team_task_update', { task_id: 't', action: 'claim', expected_revision: 3 })
+  check('正整数放行', good.kind === 'allow', good.kind)
+  const complete = await callTool('team_task_update', { task_id: 't', action: 'complete' })
+  check('complete 不要求 revision', complete.kind === 'allow', complete.kind)
+}
+
+console.log('\n== 任务板记录后放行 ==')
+{
+  await resultOf('team_task_create', {}, { structured: { id: 'task-1', revision: 1, status: 'pending' } })
+  const d = await callTool('subagent', { description: 'now allowed' })
+  check('建过任务后 spawn 放行', d.kind === 'allow', d.kind)
+  const line = ledgerLines().at(-1)
+  check('台账记了 allow', line?.event === 'allow', JSON.stringify(line))
+}
+
+console.log('\n== 逃逸阀 ==')
+{
+  const bad = await tools.get('team_serial_ack').execute({ reason: 'because-i-want' }, { agent: { id: 'sess-1' } })
+  check('非法 reason 被拒', bad.ok === false && /real_dependency/.test(bad.reason ?? ''), JSON.stringify(bad).slice(0, 120))
+  const good = await callTool('team_serial_ack', { reason: 'same_files', detail: '两个执行者都要改 runner.ts', scope: 'session' })
+  check('合法 reason 放行', good.kind === 'allow', good.kind)
+  const ack = await tools.get('team_serial_ack').execute(
+    { reason: 'same_files', detail: '两个执行者都要改 runner.ts', scope: 'session' },
+    { agent: { id: 'sess-2' } },
+  )
+  check('tool 返回 ok', ack.ok === true, JSON.stringify(ack))
+  const d = await callTool('subagent', {}, 'sess-2')
+  check('声明后 spawn 放行', d.kind === 'allow', d.kind)
+  const serialLines = ledgerLines().filter((line) => line.event === 'serial_ack')
+  check('台账记了 serial_ack', serialLines.length >= 1, String(serialLines.length))
+}
+
+console.log('\n== 防死锁：超过拦截上限就放行 ==')
+{
+  const sessionId = 'sess-cap'
+  const kinds = []
+  for (let i = 0; i < 5; i += 1) {
+    const d = await callTool('subagent', { description: `try ${i}` }, sessionId)
+    kinds.push(d.kind)
+  }
+  check('前 3 次被拒', kinds.slice(0, 3).every((kind) => kind === 'deny'), kinds.join(','))
+  check('第 4 次起放行', kinds[3] === 'allow' && kinds[4] === 'allow', kinds.join(','))
+  const overCap = ledgerLines().filter((line) => line.code === 'TEAM_DENY_CAP_REACHED')
+  check('台账记了上限放行', overCap.length >= 1, String(overCap.length))
+}
+
+console.log('\n== 闸门 4：烂尾催收 ==')
+{
+  const { ctx: ctx2 } = fakeContext()
+  const m2 = join(dir, 'metrics2.jsonl')
+  const r2 = join(dir, 'roster2.md')
+  const holder = fakeContext()
+  apply(holder.ctx, { ...config, metricsPath: m2, rosterPath: r2 })
+  await holder.ctx.run('tools/pre-execute', { name: 'team_task_create', arguments: { subject: 's', description: 'd', write_scopes: ['a/'] }, agent: { id: 'sess-litter' } })
+  await holder.ctx.run('tools/post-execute', { name: 'team_task_create', arguments: {}, agent: { id: 'sess-litter' } }, { structured: { id: 'task-9', status: 'pending' } })
+
+  const nudgeTexts = []
+  for (let turn = 1; turn <= 4; turn += 1) {
+    const messages = []
+    for (let i = 0; i < turn; i += 1) messages.push({ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } })
+    const decision = await holder.ctx.run('agent/pre-step', { agent: { id: 'sess-litter' }, messages, step: turn }, async () => ({ kind: 'enter', messages }))
+    const notices = (decision.messages ?? []).filter((message) => message?.source?.kind === 'plugin:team-dispatch')
+    if (notices.length > 0) nudgeTexts.push(notices[0].content[0].text)
+  }
+  check('建了任务没完成会被催', nudgeTexts.length >= 1, String(nudgeTexts.length))
+  check('催收文本指向 complete', nudgeTexts[0]?.includes('complete'))
+  check('同一会话最多催 2 次', nudgeTexts.length <= 2, String(nudgeTexts.length))
+  const nudgeLines = readFileSync(m2, 'utf8').trim().split('\n').map(JSON.parse).filter((line) => line.code === CODE.LITTER_NUDGE)
+  check('台账记了 TEAM_LITTER_NUDGE', nudgeLines.length >= 1, String(nudgeLines.length))
+}
+
+console.log('\n== 花名册 ==')
+{
+  const rosterTool = tools.get('team_roster')
+  const empty = await rosterTool.execute({ action: 'list' }, { agent: { id: 'sess-1' } })
+  check('文件不存在时 list 返回空数组', empty.exists === false && Array.isArray(empty.records) && empty.records.length === 0)
+  check('文件不存在时给提示而不是抛错', /append 会自动建/.test(empty.hint ?? ''))
+
+  const appended = await rosterTool.execute({
+    action: 'append',
+    name: 't1',
+    scope: '串口屏协议对齐、STM32 状态机取证',
+    done: '货物图帧号取证',
+    artifact: 'D:/x/结果/文档/',
+  }, { agent: { id: 'sess-1' } })
+  check('append 成功', appended.ok === true)
+  check('首次 append 自动建文件', appended.created === true)
+  check('文件多了一行', readFileSync(rosterPath, 'utf8').includes('t1 | 串口屏协议对齐'))
+
+  const second = await rosterTool.execute({
+    action: 'append', name: 't2', scope: '编译回归数字取证', done: 'build_log 摘录', artifact: 'D:/x/',
+  }, { agent: { id: 'sess-1' } })
+  check('再次 append 有备份', typeof second.backup === 'string' && existsSync(second.backup), String(second.backup))
+
+  const listed = await rosterTool.execute({ action: 'list' }, { agent: { id: 'sess-1' } })
+  check('list 读出 2 条', listed.count === 2, String(listed.count))
+  check('字段切分正确', listed.records[0].name === 't1' && listed.records[1].scope === '编译回归数字取证')
+
+  const matched = await rosterTool.execute({ action: 'match', query: '查串口屏协议和状态机' }, { agent: { id: 'sess-1' } })
+  check('match 命中 t1', matched.records[0]?.name === 't1', JSON.stringify(matched.records.map((r) => r.name)))
+  const noMatch = await rosterTool.execute({ action: 'match', query: '量子计算模拟' }, { agent: { id: 'sess-1' } })
+  check('无关查询不误命中', noMatch.count === 0, String(noMatch.count))
+  check('台账记了 roster_hit', ledgerLines().some((line) => line.event === 'roster_hit'))
+  check('台账记了 roster_append', ledgerLines().some((line) => line.event === 'roster_append'))
+}
+
+console.log('\n== 开关：enabled=false 时零成本 ==')
+{
+  const holder = fakeContext()
+  apply(holder.ctx, { ...config, enabled: false, metricsPath: join(dir, 'm-off.jsonl') })
+  check('关闭时不注册任何段', holder.sections.length === 0, String(holder.sections.length))
+  check('关闭时不注册工具', holder.tools.size === 0, String(holder.tools.size))
+  check('关闭时连钩子都不注册', holder.handlers.size === 0, [...holder.handlers.keys()].join(','))
+
+  const warnHolder = fakeContext()
+  apply(warnHolder.ctx, { ...config, mode: 'warn', metricsPath: join(dir, 'm-warn.jsonl') })
+  const d = await warnHolder.ctx.run('tools/pre-execute', { name: 'subagent', arguments: {}, agent: { id: 's-warn' } })
+  check('warn 模式不阻断', d.kind === 'allow', d.kind)
+  const warnLines = readFileSync(join(dir, 'm-warn.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+  check('warn 模式仍记账', warnLines.some((line) => line.event === 'deny' && line.mode === 'warn'))
+}
+
+console.log('\n== 配置归一：mode 没有 off，复用是一个策略 ==')
+{
+  const { resolveConfig } = __internals
+  const offMode = resolveConfig({ mode: 'off' })
+  check("mode:'off' 归一成 enforce", offMode.mode === 'enforce', offMode.mode)
+  check("mode:'off' 不会顺带关掉插件", offMode.enabled === true, String(offMode.enabled))
+  check('mode 只有 enforce/warn 两个取值',
+    resolveConfig({ mode: 'whatever' }).mode === 'enforce' && resolveConfig({ mode: 'warn' }).mode === 'warn')
+
+  const fresh = resolveConfig({ reusePolicy: 'new' })
+  check('reusePolicy=new 派生出 alwaysSpawnNew',
+    fresh.reusePolicy === 'new' && fresh.alwaysSpawnNew === true && fresh.reuseExisting === false,
+    JSON.stringify({ policy: fresh.reusePolicy, reuseExisting: fresh.reuseExisting, alwaysSpawnNew: fresh.alwaysSpawnNew }))
+  const reused = resolveConfig({ reusePolicy: 'reuse' })
+  check('reusePolicy=reuse 派生出 reuseExisting', reused.alwaysSpawnNew === false && reused.reuseExisting === true)
+  check('旧键 alwaysSpawnNew:true 迁移成 new', resolveConfig({ alwaysSpawnNew: true }).reusePolicy === 'new')
+  check("已删除的 'first' 不被接受", resolveConfig({ reusePolicy: 'first' }).reusePolicy === 'reuse',
+    resolveConfig({ reusePolicy: 'first' }).reusePolicy)
+  check('五个清理键都有默认值',
+    resolveConfig({}).autoPurgeCompleted === true &&
+    resolveConfig({}).purgeTiming === 'next-turn' &&
+    resolveConfig({}).purgeNudgeLimit === 2 &&
+    resolveConfig({}).showCompletedInPanel === false &&
+    resolveConfig({}).purgeArchive === true)
+}
+
+console.log('\n== 派发回来没人接：redispatch 提醒 ==')
+{
+  const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+  const boot = (holder, messages, step) => holder.ctx.run('agent/pre-step',
+    { agent: { id: 'sess-redispatch' }, messages, step }, async () => ({ kind: 'enter', messages }))
+
+  // turn 1 建立会话并写一条任务，然后派活；下一轮结果回来，本轮既没新派发也没动任务板。
+  const scenario = async (extras, metricsName) => {
+    const holder = fakeContext()
+    apply(holder.ctx, { ...config, metricsPath: join(dir, metricsName), rosterPath: join(dir, `${metricsName}.md`), litterNudges: false, ...extras })
+    await boot(holder, [userMsg('开工')], 1)
+    await holder.ctx.run('tools/post-execute',
+      { name: 'team_task_create', arguments: { subject: 'x' }, agent: { id: 'sess-redispatch' } },
+      { structured: { id: 'task-d', status: 'pending' } })
+    const spawn = await holder.ctx.run('tools/pre-execute',
+      { name: 'subagent', arguments: { description: 'x' }, agent: { id: 'sess-redispatch' }, callId: 'c-spawn' })
+    const second = [userMsg('开工'), userMsg('继续')]
+    await boot(holder, second, 2)
+    await holder.ctx.run('tools/post-execute',
+      { name: 'subagent', arguments: { description: 'x' }, agent: { id: 'sess-redispatch' } },
+      { structured: { name: 't1' } })
+    const decision = await boot(holder, second, 3)
+    // 提醒消息的 summary 是自由文案，和台账里的 code 不是同一个字符串
+    const nudges = (decision.messages ?? []).filter((m) => m?.source?.summary === 'team-dispatch: redispatch after a teammate result')
+    const lines = existsSync(join(dir, metricsName))
+      ? readFileSync(join(dir, metricsName), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+      : []
+    return { spawn, nudges, ledgerCodes: lines.filter((line) => line.event === 'nudge').map((line) => line.code) }
+  }
+
+  const on = await scenario({ redispatchNudge: true }, 'm-redispatch-on.jsonl')
+  check('派发放行', on.spawn.kind === 'allow', on.spawn.kind)
+  check('结果回来且本轮没派新活时提醒补派', on.nudges.length === 1, String(on.nudges.length))
+  check('提醒讲的是重新差分而不是别闲着', (on.nudges[0]?.content?.[0]?.text ?? '').includes('重新差分'))
+  check('台账记了 TEAM_REDISPATCH_NUDGE', on.ledgerCodes.includes(CODE.REDISPATCH_NUDGE), on.ledgerCodes.join(','))
+
+  const off = await scenario({ redispatchNudge: false }, 'm-redispatch-off.jsonl')
+  check('redispatchNudge:false 时不提醒', off.nudges.length === 0, String(off.nudges.length))
+  check('redispatchNudge:false 时台账也没有这条', !off.ledgerCodes.includes(CODE.REDISPATCH_NUDGE), off.ledgerCodes.join(','))
+}
+
+console.log('\n== 钩子异常不冒泡 ==')
+{
+  const holder = fakeContext()
+  apply(holder.ctx, { ...config, metricsPath: join(dir, 'm-bad.jsonl'), rosterPath: join(dir, 'roster-bad.md') })
+  const d = await holder.ctx.run('tools/pre-execute', {
+    name: 'subagent',
+    get arguments () { throw new Error('host handed a broken exec') },
+    agent: { id: 's-bad' },
+  })
+  check('读参数抛错时放行而不是崩', d.kind === 'allow', d.kind)
+}
+
+console.log('\n== 会话重放：续接的会话不能忘掉任务板 ==')
+{
+  // A headless run is a new process; resuming with --session-id starts with an
+  // empty snapshot. Without a replay the gate would reject a spawn for "no task
+  // record" while the session's own log has one.
+  const holder = fakeContext()
+  const m = join(dir, 'm-replay.jsonl')
+  apply(holder.ctx, { ...config, metricsPath: m, rosterPath: join(dir, 'roster-replay.md') })
+
+  const events = [
+    { type: 'team/mode', data: { enabled: true } },
+    { type: 'team/task', data: { task: { id: 'task-1', revision: 1, status: 'pending' } } },
+    { type: 'team/task', data: { task: { id: 'task-2', revision: 1, status: 'pending' } } },
+    { type: 'team/task', data: { task: { id: 'task-2', revision: 2, status: 'completed' } } },
+  ]
+  const session = { id: 'sess-replay', events }
+
+  // The very first call of the resumed session is a spawn.
+  const spawn = await holder.ctx.run('tools/pre-execute', {
+    name: 'subagent', arguments: {}, agent: { id: 'sess-replay', session }, callId: 'c-replay',
+  })
+  check('重放后 spawn 直接放行', spawn.kind === 'allow' && spawn.reason === undefined, JSON.stringify(spawn))
+  const line = readFileSync(m, 'utf8').trim().split('\n').map(JSON.parse).at(-1)
+  check('台账 taskBoard = 2（重放出来的）', line?.taskBoard === 2, String(line?.taskBoard))
+  check('原因记 task-board-present', line?.reason === 'task-board-present', line?.reason)
+
+  // And litter: task-1 is still open, task-2 is closed → nudge owed.
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }]
+  const decision = await holder.ctx.run('agent/pre-step', { agent: { id: 'sess-replay', session }, messages, step: 1 },
+    async () => ({ kind: 'enter', messages }))
+  const notices = (decision.messages ?? []).filter((msg) => msg?.source?.summary === 'TEAM_LITTER_NUDGE')
+  check('重放后仍会催收未关闭的任务', notices.length === 1, String(notices.length))
+
+  // A fully closed board owes nothing.
+  const closedSession = {
+    id: 'sess-closed',
+    events: [
+      { type: 'team/mode', data: { enabled: true } },
+      { type: 'team/task', data: { task: { id: 'task-1', status: 'completed' } } },
+    ],
+  }
+  const closed = await holder.ctx.run('agent/pre-step', {
+    agent: { id: 'sess-closed', session: closedSession }, messages, step: 1,
+  }, async () => ({ kind: 'enter', messages }))
+  const closedNotices = (closed.messages ?? []).filter((msg) => msg?.source?.summary === 'TEAM_LITTER_NUDGE')
+  check('板全关时不催', closedNotices.length === 0, String(closedNotices.length))
+
+  // Team mode off in the log means the board never existed.
+  const offSession = { id: 'sess-off', events: [{ type: 'team/mode', data: { enabled: false } }] }
+  const off = await holder.ctx.run('tools/pre-execute', {
+    name: 'subagent', arguments: {}, agent: { id: 'sess-off', session: offSession }, callId: 'c-off',
+  })
+  check('日志里 Team 关闭时放行', off.kind === 'allow', off.kind)
+}
+
+console.log('\n== 自动清理：完成之后催删 ==')
+{
+  const m3 = join(dir, 'metrics3.jsonl')
+  const purgeHolder = fakeContext()
+  apply(purgeHolder.ctx, { ...config, metricsPath: m3, rosterPath: join(dir, 'roster3.md') })
+  const sid = 'sess-purge'
+  const boot = (turn) => {
+    const messages = []
+    for (let i = 0; i < turn; i += 1) messages.push({ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } })
+    return purgeHolder.ctx.run('agent/pre-step', { agent: { id: sid }, messages, step: turn }, async () => ({ kind: 'enter', messages }))
+  }
+  const noticesOf = (decision) => (decision.messages ?? [])
+    .filter((message) => message?.source?.kind === 'plugin:team-dispatch')
+
+  // Two tasks created, then both completed.
+  for (const id of ['task-a', 'task-b']) {
+    await purgeHolder.ctx.run('tools/post-execute',
+      { name: 'team_task_create', arguments: {}, agent: { id: sid } },
+      { structured: { id, status: 'pending', subject: `小标题 ${id}` } })
+  }
+  for (const id of ['task-a', 'task-b']) {
+    await purgeHolder.ctx.run('tools/post-execute',
+      { name: 'team_task_update', arguments: { task_id: id, action: 'complete' } , agent: { id: sid } },
+      { structured: { id, status: 'completed' } })
+  }
+
+  const archival = readFileSync(m3, 'utf8').trim().split('\n').map(JSON.parse)
+  check('完成时把任务字段写进台账留档', archival.some((line) => line.event === 'purge:archived' && line.reason === 'task-a'),
+    archival.map((line) => line.event).join(','))
+
+  const after = await boot(1)
+  const purge = noticesOf(after).filter((message) => message.source.summary === CODE.PURGE_NUDGE)
+  const purgeText = purge[0]?.content?.[0]?.text ?? ''
+  check('下一轮收到催删提醒', purge.length === 1, String(purge.length))
+  check('提醒精确点名两条 id', purgeText.includes('task-a') && purgeText.includes('task-b'), purgeText.slice(0, 80))
+  check('提醒要求 action=delete', purgeText.includes('delete'))
+
+  // Same turn cannot nag twice.
+  const again = await boot(1)
+  check('同一轮不重复催', noticesOf(again).filter((m) => m.source.summary === CODE.PURGE_NUDGE).length === 0)
+
+  // Model deletes → queue drains, and a later turn has nothing to say.
+  await purgeHolder.ctx.run('tools/post-execute',
+    { name: 'team_task_update', arguments: { task_id: 'task-a', action: 'delete' }, agent: { id: sid } },
+    { structured: { id: 'task-a', status: 'deleted' } })
+  await purgeHolder.ctx.run('tools/post-execute',
+    { name: 'team_task_update', arguments: { task_id: 'task-b', action: 'delete' }, agent: { id: sid } },
+    { structured: { id: 'task-b', status: 'deleted' } })
+  const drained = await boot(2)
+  check('删完之后不再催', noticesOf(drained).filter((m) => m.source.summary === CODE.PURGE_NUDGE).length === 0)
+
+  // Complete is still recorded as complete: the purge path must not eat it.
+  const stats = archival.filter((line) => line.event === 'task_completed')
+  check('action=complete 仍记 task_completed', stats.length === 2, String(stats.length))
+}
+
+console.log('\n== 自动清理：催满上限就放弃 ==')
+{
+  const m4 = join(dir, 'metrics4.jsonl')
+  const stubborn = fakeContext()
+  apply(stubborn.ctx, { ...config, metricsPath: m4, rosterPath: join(dir, 'roster4.md'), purgeNudgeLimit: 2 })
+  const sid = 'sess-stubborn'
+  const boot = (turn) => {
+    const messages = []
+    for (let i = 0; i < turn; i += 1) messages.push({ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } })
+    return stubborn.ctx.run('agent/pre-step', { agent: { id: sid }, messages, step: turn }, async () => ({ kind: 'enter', messages }))
+  }
+  await stubborn.ctx.run('tools/post-execute',
+    { name: 'team_task_create', arguments: {}, agent: { id: sid } },
+    { structured: { id: 'task-x', status: 'pending' } })
+  await stubborn.ctx.run('tools/post-execute',
+    { name: 'team_task_update', arguments: { task_id: 'task-x', action: 'complete' }, agent: { id: sid } },
+    { structured: { id: 'task-x', status: 'completed' } })
+
+  let nudges = 0
+  for (let turn = 1; turn <= 5; turn += 1) {
+    const decision = await boot(turn)
+    nudges += (decision.messages ?? []).filter((m) => m?.source?.summary === CODE.PURGE_NUDGE).length
+  }
+  check('催满 purgeNudgeLimit 次就停', nudges === 2, String(nudges))
+  const lines = readFileSync(m4, 'utf8').trim().split('\n').map(JSON.parse)
+  check('台账记了 purge:unfulfilled', lines.some((line) => line.event === 'purge:unfulfilled' && line.reason === 'task-x'),
+    lines.map((line) => line.event).join(','))
+}
+
+console.log('\n== 自动清理：关掉开关就什么都不做 ==')
+{
+  const m5 = join(dir, 'metrics5.jsonl')
+  const offHolder = fakeContext()
+  apply(offHolder.ctx, { ...config, metricsPath: m5, rosterPath: join(dir, 'roster5.md'), autoPurgeCompleted: false })
+  const sid = 'sess-purgeoff'
+  await offHolder.ctx.run('tools/post-execute',
+    { name: 'team_task_create', arguments: {}, agent: { id: sid } },
+    { structured: { id: 'task-k', status: 'pending' } })
+  await offHolder.ctx.run('tools/post-execute',
+    { name: 'team_task_update', arguments: { task_id: 'task-k', action: 'complete' }, agent: { id: sid } },
+    { structured: { id: 'task-k', status: 'completed' } })
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }]
+  const decision = await offHolder.ctx.run('agent/pre-step', { agent: { id: sid }, messages, step: 1 }, async () => ({ kind: 'enter', messages }))
+  const purge = (decision.messages ?? []).filter((m) => m?.source?.summary === CODE.PURGE_NUDGE)
+  check('关闭时不催删', purge.length === 0, String(purge.length))
+  const lines = readFileSync(m5, 'utf8').trim().split('\n').map(JSON.parse)
+  check('关闭时不写 purge 台账', !lines.some((line) => String(line.event ?? '').startsWith('purge:')),
+    lines.map((line) => line.event).join(','))
+}
+
+console.log('\n== 自动清理：续接会话也要接着催 ==')
+{
+  const m6 = join(dir, 'metrics6.jsonl')
+  const resumed = fakeContext()
+  apply(resumed.ctx, { ...config, metricsPath: m6, rosterPath: join(dir, 'roster6.md') })
+  const events = [
+    { type: 'team/mode', data: { enabled: true } },
+    { type: 'team/task', data: { task: { id: 'task-r', status: 'pending', subject: '旧的活' } } },
+    { type: 'team/task', data: { task: { id: 'task-r', status: 'completed', subject: '旧的活' } } },
+  ]
+  const session = { id: 'sess-resume-purge', events }
+  const messages = [{ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }]
+  const decision = await resumed.ctx.run('agent/pre-step',
+    { agent: { id: 'sess-resume-purge', session }, messages, step: 1 }, async () => ({ kind: 'enter', messages }))
+  const purge = (decision.messages ?? []).filter((m) => m?.source?.summary === CODE.PURGE_NUDGE)
+  check('新进程从重放的板子里补出待删队列', purge.length === 1, String(purge.length))
+  check('提醒带上重放出来的任务名', (purge[0]?.content?.[0]?.text ?? '').includes('旧的活'))
+}
+
+{
+console.log('\n== 台账字段 ==')
+{
+  const line = ledgerLines().find((entry) => entry.event === 'deny')
+  const fields = ['ts', 'session', 'turn', 'event', 'tool', 'taskBoard', 'reason']
+  const missing = fields.filter((field) => line?.[field] === undefined)
+  check('每行都有 ts/session/turn/event/tool/taskBoard/reason', missing.length === 0, missing.join(','))
+  const codes = new Set(ledgerLines().map((entry) => entry.code).filter(Boolean))
+  for (const line of readFileSync(join(dir, 'metrics2.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)) {
+    if (line.code) codes.add(line.code)
+  }
+  check('四类 code 都可 grep 到', codes.has(CODE.DISPATCH_REQUIRED) && codes.has(CODE.TASK_NEEDS_SCOPE) && codes.has(CODE.CLAIM_NEEDS_REVISION) && codes.has(CODE.LITTER_NUDGE), [...codes].join(','))
+}
+}
+
+console.log(`\n结果: ${passed} 通过, ${failed} 失败\n`)
+rmSync(dir, { recursive: true, force: true })
+process.exit(failed === 0 ? 0 : 1)

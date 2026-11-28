@@ -10,12 +10,23 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yyyyyyyywsy/dsh-team-dispatch.git"
+  },
+  "homepage": "https://github.com/yyyyyyyywsy/dsh-team-dispatch#readme",
+  "bugs": {
+    "url": "https://github.com/yyyyyyyywsy/dsh-team-dispatch/issues"
+  },
   "files": [
     "index.js",
     "client.js",
     "src/",
+    "test/",
+    "scripts/",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.19.0",

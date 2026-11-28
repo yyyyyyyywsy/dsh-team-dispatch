@@ -25,13 +25,26 @@
 | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加 |
 
 零依赖，只用 Node 内置模块（`node:fs` / `node:path` / `node:os` / `node:crypto`），不联网。
+## 界面长什么样
+
+`screenshots/` 里的图都是 `test/render-fixtures.mjs` 渲染出来的：它用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成静态 HTML，再由 `test/shoot.py` 截图。夹具的字典直接取 `client.js` 导出的那一份，不手抄——所以图里的文案不会落后于代码。
+
+| 图 | 内容 |
+|---|---|
+| `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
+| `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略二选一、六项长期开关、「进入详细设置」入口 |
+| `settings-section.png` | 设置页条目：四组 19 项 |
+| `view-tab.png` | 顶栏台账：九列，720 / 680 / 640 三档宽度，含空状态 |
+| `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
+
+重新生成：`node test/render-fixtures.mjs && python test/shoot.py`（第二句要 python 版 playwright + chromium）。
 
 ## 怎么装
 
 ```bash
-# 在工程目录下（工具/ 是工作单元里的兄弟目录，不随 npm 包发布）
-bash 工具/install-local.sh            # 默认装进 desktop profile
-bash 工具/install-local.sh web        # 或指定 profile
+# 在工程目录下（scripts/ 自包含，不需要工作单元里的其它目录）
+bash scripts/install-local.sh            # 默认装进 desktop profile
+bash scripts/install-local.sh web        # 或指定 profile
 ```
 
 脚本做四件事：
@@ -138,14 +151,14 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。
 
 ```bash
-node 工具/smoke.mjs            # 110 项：三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、状态重放、配置归一、台账字段
-node 工具/ui-selftest.mjs      # 244 项：九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
-node 工具/client-residue.mjs   # 49 项：enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
-node 工具/verify-real.mjs      # 15 项：花名册 append 真落盘、备份 sha256 比对、催收上限
-node 工具/verify-injection.mjs # 10 项：子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效
+node test/smoke.mjs            # 110 项：三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、状态重放、配置归一、台账字段
+node test/ui-selftest.mjs      # 244 项：九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
+node test/client-residue.mjs   # 49 项：enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
+node test/verify-real.mjs      # 15 项：花名册 append 真落盘、备份 sha256 比对、催收上限
+node test/verify-injection.mjs # 10 项：子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效
 ```
 
-四条命令当前全部 0 失败。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`工具/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
+四条命令当前全部 0 失败。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
 
 ## 注入进去的那段话
 
@@ -165,8 +178,8 @@ node 工具/verify-injection.mjs # 10 项：子代理沿父链找到点过开关
 ## 回滚
 
 ```bash
-bash 工具/uninstall-local.sh                              # 自动挑最新的 .bak-<stamp>
-bash 工具/uninstall-local.sh desktop 20261127-194238       # 或指定时间戳
+bash scripts/uninstall-local.sh                              # 自动挑最新的 .bak-<stamp>
+bash scripts/uninstall-local.sh desktop 20261127-194238       # 或指定时间戳
 ```
 
 恢复三个 profile 文件 + `pnpm remove`，然后重启 DSH。台账和花名册不会被删——那是发生过的事实，不是安装状态。

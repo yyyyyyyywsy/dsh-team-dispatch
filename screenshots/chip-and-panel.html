@@ -1,0 +1,123 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+:root{
+  --dsh-bg:#1b1b1d; --dsh-surface:#242427; --dsh-text:#e8e8ea; --dsh-border:rgba(255,255,255,.16);
+  --dsh-hover-bg:rgba(255,255,255,.09); --dsh-accent:#4f8cff; --dsh-menu-bg:#2a2a2e;
+  --dsh-font:-apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+}
+html,body{margin:0;background:var(--dsh-bg);color:var(--dsh-text);font-family:var(--dsh-font);}
+body{padding:20px;}
+.stage{background:var(--dsh-surface);border:1px solid var(--dsh-border);border-radius:10px;padding:16px;}
+h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.55;margin:0 0 10px;}
+.row{display:flex;gap:28px;align-items:center;flex-wrap:wrap;}
+.tile{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;opacity:.8;}
+
+.td-chip{display:inline-flex;align-items:center;position:relative}
+.td-icon{opacity:.78;transition:opacity .12s ease,color .12s ease;color:currentColor}
+.td-icon[data-state='on']{opacity:1;color:var(--dsh-accent,currentColor)}
+.td-icon[data-state='disabled']{opacity:.4}
+.td-chip__button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.td-chip__button:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+/* Hover changes the background only. An earlier rule also forced opacity 1 here,
+   which meant the one moment you look at the icon to decide whether to click it
+   was the moment it stopped telling you the answer. */
+.td-chip__button[data-disabled='true']{cursor:not-allowed}
+.td-chip__button[data-disabled='true']:hover{background:transparent}
+.td-chip__button[data-disabled='true'] .td-icon{opacity:.4}
+.td-panel{position:absolute;right:0;bottom:calc(100% + 8px);z-index:60;width:320px;max-height:min(70vh,540px);overflow-y:auto;overscroll-behavior:contain;padding:8px;border-radius:10px;background:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e));border:1px solid var(--dsh-border,rgba(127,127,127,.25));box-shadow:0 10px 30px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:2px}
+.td-panel__title{font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6;padding:4px 8px 6px}
+.td-panel__row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;text-align:left;cursor:pointer}
+.td-panel__row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-panel__row[disabled]{cursor:not-allowed;opacity:.55}
+.td-panel__row[disabled]:hover{background:transparent}
+.td-panel__label{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.td-panel__sub{font-size:11px;opacity:.6;white-space:normal;line-height:1.35}
+.td-panel__value{flex:none;font-size:12px;opacity:.85}
+.td-panel__group{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.td-panel__group+.td-panel__group{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));margin-top:4px;padding-top:6px}
+.td-panel__grouphead{display:flex;flex-direction:column;gap:1px;padding:4px 8px 4px;opacity:.62}
+.td-panel__grouplabel{font-size:11px;letter-spacing:.03em}
+.td-panel__mark{flex:none;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;line-height:1}
+.td-panel__mark--checkbox{border-radius:4px;border:1px solid currentColor}
+.td-panel__mark--checkbox[data-on='true']{background:currentColor}
+.td-panel__mark--checkbox[data-on='true'] span{color:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e))}
+.td-panel__mark--radio{border-radius:50%;border:1px solid currentColor}
+.td-panel__dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.td-panel__error{margin:2px 8px 4px;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:6px;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+.td-panel__footer{margin-top:4px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.22));padding-top:6px}
+.td-panel__row--footer{font-size:12px;opacity:.9}
+.td-view{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px;padding:0 4px}
+.td-view__bar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-view__title{font-size:13px;font-weight:600;margin-right:auto}
+.td-view__body{flex:1;min-height:0;overflow:auto;padding:0 12px 16px}
+.td-tab{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px}
+.td-tab__bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__title{font-size:12px;font-weight:600;margin-right:auto}
+.td-tab__btn{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:6px;background:transparent;color:inherit;font-size:11px;cursor:pointer}
+.td-tab__btn:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-tab__btn[data-on='true']{border-color:var(--dsh-accent,currentColor);color:var(--dsh-accent,currentColor)}
+.td-tab__modes{display:flex;gap:0;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__mode{flex:1;padding:5px 10px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));background:transparent;color:inherit;font-size:11px;cursor:pointer}
+/* Overlap the shared edge instead of deleting it. Removing the last segment's
+   left border makes the selected state lose that edge entirely, because the
+   highlight paints the border it has — so the box looked open on the left
+   whenever B was chosen. */
+.td-tab__mode:first-child{border-radius:6px 0 0 6px}
+.td-tab__mode:last-child{border-radius:0 6px 6px 0;margin-left:-1px}
+.td-tab__mode[data-on='true']{background:rgba(127,127,127,.2);color:var(--dsh-accent,inherit);border-color:var(--dsh-accent,currentColor);font-weight:600;position:relative;z-index:1}
+.td-tab__body{flex:1;min-height:0;overflow:auto;padding:0 12px 12px}
+.td-row{display:grid;align-items:center;gap:16px;height:44px;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12));cursor:pointer}
+.td-row[data-done='true']{opacity:.5}
+.td-row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.09))}
+.td-row__head{height:26px;cursor:default;font-size:11px;opacity:.62;letter-spacing:.02em}
+.td-row__head:hover{background:transparent}
+.td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
+.td-cell--task{font-size:13px}
+.td-cell--model{opacity:.82}
+.td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
+.td-row__head .td-cell--num{text-align:right}
+.td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7}
+.td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
+.td-route__row{display:flex;align-items:center;gap:8px}
+.td-route__row label{font-size:11px;opacity:.7;width:78px;flex:none}
+.td-route__row input,.td-route__row select{flex:1;min-width:0;padding:4px 7px;font-size:11px;background:transparent;color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form{display:flex;flex-direction:column;gap:18px;padding:2px 0 24px}
+.td-form__group{display:flex;flex-direction:column;gap:2px}
+.td-form__legend{font-size:12px;font-weight:600;padding:0 0 6px;opacity:.9}
+.td-form__field{display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-form__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.td-form__label{font-size:13px}
+.td-form__desc{font-size:11px;line-height:1.45;opacity:.62;white-space:normal}
+.td-form__control{flex:none;display:flex;align-items:center;gap:6px;padding-top:2px}
+.td-form__control input:not([type='checkbox']):not([type='radio']),.td-form__control select{min-width:180px;padding:4px 7px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form__control input[type='text']{width:320px}
+.td-form__pair{display:inline-flex;align-items:center;gap:8px}
+.td-form__note{font-size:11px;opacity:.62;white-space:nowrap}
+.td-form__control input.td-form__wide{width:460px}
+/* The dropdown list is drawn by the OS, not by this stylesheet, so it does not
+   inherit our colours. Without color-scheme, Windows paints a light popup under
+   our light-on-dark text and the options become unreadable: the option{background}
+   rule alone never applies to the native popup. */
+.td-form__control select,.td-route__row select{color-scheme:dark light}
+.td-form__control select option,.td-route__row select option{background:var(--dsh-bg,#1b1b1f);color:var(--dsh-fg,#e6e6e6)}
+.td-switch{position:relative;flex:none;width:34px;height:20px;padding:0;border-radius:10px;cursor:pointer;border:1px solid var(--dsh-border,rgba(127,127,127,.32));background:rgba(127,127,127,.18);transition:background .15s ease,border-color .15s ease}
+.td-switch__knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsh-text,currentColor);opacity:.72;transition:transform .15s ease,opacity .15s ease}
+.td-switch[data-on='true']{background:var(--dsh-accent,#4a8cff);border-color:var(--dsh-accent,#4a8cff)}
+.td-switch[data-on='true'] .td-switch__knob{transform:translateX(14px);background:#fff;opacity:1}
+.td-switch:disabled{opacity:.4;cursor:not-allowed}
+.td-switch:not(:disabled):hover{background:rgba(127,127,127,.3)}
+.td-switch[data-on='true']:not(:disabled):hover{background:var(--dsh-accent,#4a8cff)}
+.td-switch:focus-visible{outline:2px solid var(--dsh-accent,#4a8cff);outline-offset:2px}
+.td-form__error{margin:6px 0 0;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.4;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+
+.td-chip__button{color:var(--dsh-text)}
+</style></head><body><div class="stage" style="display:flex;flex-direction:column;gap:26px">
+    <div><h3>输入框图标 · 亮（本会话派发开）</h3><div class="row"><span class="td-chip"><button type="button" class="td-chip__button" data-on="true" data-disabled="false" aria-checked="true" aria-label="本会话派发已开启" title="本会话派发已开启" aria-checked="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="on"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button></span></div></div>
+    <div><h3>输入框图标 · 灭（本会话派发关）</h3><div class="row"><span class="td-chip"><button type="button" class="td-chip__button" data-on="false" data-disabled="false" aria-checked="false" aria-label="本会话派发已关闭" title="本会话派发已关闭" aria-checked="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="off"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button></span></div></div>
+    <div><h3>输入框图标 · 禁用（插件总开关关闭）</h3><div class="row"><span class="td-chip"><button type="button" class="td-chip__button" data-on="true" data-disabled="true" aria-checked="true" aria-label="本会话派发已开启" title="插件总开关关闭" aria-checked="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="disabled"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button></span></div></div>
+    <div style="padding-top:460px"><h3>右键快捷面板（复用策略单选，选中「始终新派」）</h3>
+      <!-- 面板是 .td-panel{right:0;bottom:calc(100% + 8px)}，往 chip 的右上方翻。真实界面里
+           图标就在输入框右端、面板往上弹，夹具得给上方留够高度，否则面板顶被裁掉。 -->
+      <div class="row" style="justify-content:flex-end;padding-right:16px"><span class="td-chip"><button type="button" class="td-chip__button" data-on="true" data-disabled="false" aria-checked="true" aria-label="本会话派发已开启" title="本会话派发已开启" aria-checked="true"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true" focusable="false" class="td-icon" data-state="on"><path d="M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><circle cx="3.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="3.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="8" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.5" cy="12.5" r="1.5" fill="currentColor" stroke="none"/></svg></button><div class="td-panel" aria-label="派发快捷设置"><div class="td-panel__title">派发快捷设置</div><div class="td-panel__group" aria-label="子代理复用策略"><div class="td-panel__grouphead"><span class="td-panel__grouplabel">子代理复用策略</span><span class="td-panel__sub">长期策略，对所有会话生效</span></div><button type="button" class="td-panel__row" title="同一模块、同一片代码，交给碰过它的那个" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>优先复用已有的子代理</span><span class="td-panel__sub">同一模块、同一片代码，交给碰过它的那个</span></span><span class="td-panel__mark td-panel__mark--radio" data-on="false"/></button><button type="button" class="td-panel__row" title="每次都开一个新的，上下文干净但不带前情" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>始终新派子代理</span><span class="td-panel__sub">每次都开一个新的，上下文干净但不带前情</span></span><span class="td-panel__mark td-panel__mark--radio" data-on="true"><span class="td-panel__dot"/></span></button></div><button type="button" class="td-panel__row" title="长期策略，收工后把完成的任务从板上删掉" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>自动清理已完成任务</span><span class="td-panel__sub">长期策略，收工后把完成的任务从板上删掉</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="长期策略，出错中断先发消息让它继续，不开则由你接手" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>子代理中断后先救它</span><span class="td-panel__sub">长期策略，出错中断先发消息让它继续，不开则由你接手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><button type="button" class="td-panel__row" title="长期策略，派发时要求子代理先定目标再动手" aria-checked="false" aria-checked="false"><span class="td-panel__label"><span>为子代理开启目标模式</span><span class="td-panel__sub">长期策略，派发时要求子代理先定目标再动手</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="false"/></button><button type="button" class="td-panel__row" title="长期策略，不要用 t1/t2 这类编号当名字" aria-checked="true" aria-checked="true"><span class="td-panel__label"><span>要求子代理用有意义的名字</span><span class="td-panel__sub">长期策略，不要用 t1/t2 这类编号当名字</span></span><span class="td-panel__mark td-panel__mark--checkbox" data-on="true"><span>✓</span></span></button><div class="td-panel__footer"><button type="button" class="td-panel__row td-panel__row--footer">进入详细设置</button></div></div></span></div></div>
+  </div></body></html>

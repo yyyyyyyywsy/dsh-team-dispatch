@@ -1,0 +1,22 @@
+[
+  {
+    "name": "icon-states",
+    "width": 720
+  },
+  {
+    "name": "chip-and-panel",
+    "width": 720
+  },
+  {
+    "name": "settings-section",
+    "width": 760
+  },
+  {
+    "name": "view-tab",
+    "width": 800
+  },
+  {
+    "name": "view-tab-narrow",
+    "width": 700
+  }
+]
