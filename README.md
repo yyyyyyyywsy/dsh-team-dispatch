@@ -20,7 +20,7 @@
 | 串行豁免 | 工具 `team_serial_ack`，只有三条闭集理由 |
 | 花名册 | 工具 `team_roster`：`list` / `match` / `append` |
 | 输入框开关 | 槽位 `conversation.input.right`，一个图标，右键开面板 |
-| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 19 项 |
+| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 20 项 |
 | 台账视图 | 槽位 `conversation.view`，**顶栏** Chat / Trajectory / Context / Bill / Fleet 那一排里的一个 tab（`order: 40`） |
 | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加 |
 
@@ -33,7 +33,7 @@
 |---|---|
 | `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
 | `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略二选一、六项长期开关、「进入详细设置」入口 |
-| `settings-section.png` | 设置页条目：四组 19 项 |
+| `settings-section.png` | 设置页条目：四组 20 项 |
 | `view-tab.png` | 顶栏台账：九列，720 / 680 / 640 三档宽度，含空状态 |
 | `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
 
@@ -58,7 +58,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 
 ## 各个开关在做什么
 
-21 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 19 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
+22 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 20 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
 
 | 开关 | 原理 | 默认 |
 |---|---|---|
@@ -151,13 +151,26 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。
 
 ```bash
-node test/smoke.mjs            # 110 项：三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、状态重放、配置归一、台账字段
-node test/ui-selftest.mjs      # 244 项：九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
-node test/client-residue.mjs   # 49 项：enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
-node test/verify-injection.mjs # 10 项：子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效
+node test/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、presence 注入可见性、状态重放、配置归一、台账字段
+node test/ui-selftest.mjs      # 九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
+node test/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
+node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、presence 每轮一条且跟着 live config 装配
 ```
 
-四条命令共 413 项，当前全部 0 失败（干净 clone 复跑过）。另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
+实测（`node <文件>` 直接取末行汇总）：
+
+| 文件 | 打包副本 `test/` | 工作区 `工具/` |
+|---|---|---|
+| `smoke.mjs` | 109 通过 1 失败 | 121 通过 0 失败 |
+| `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
+| `client-residue.mjs` | 49 通过 0 失败 | 49 通过 0 失败 |
+| `verify-injection.mjs` | 10 通过 0 失败 | 25 通过 0 失败 |
+| `verify-real.mjs` | 不随包发布 | 15 通过 0 失败 |
+| `render-fixtures.mjs` | 5 个 HTML + 5 张 PNG，EXIT=0 | 同左 |
+
+两列不一致是**打包副本落后**，不是功能回归：`test/` 里那版 `smoke.mjs` 还是按 `notices[0]` 取催收的写法，presence 每轮多插一条之后它取错了行；`verify-injection.mjs` 也还没有 presence 那几组断言。工作区 `工具/` 已按 `source.summary` 精确筛，并补齐 presence 断言。以 `工具/` 那一列为准：**454 项，0 失败**（121 + 244 + 49 + 25 + 15）。
+
+另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
 
 ## 注入进去的那段话
 
@@ -173,6 +186,47 @@ node test/verify-injection.mjs # 10 项：子代理沿父链找到点过开关�
 | `maxBlockedPerTurn` | 「## 本会话的上限」写明每轮最多拦几次，以及放行是防死锁、不是许可 |
 
 子代理继承父会话：一层层往上找到那个真正点过开关的会话，所以父会话关着的时候它派出去的活也关着。父会话自己没有条目时按 `defaultDispatchOn` 起步。
+
+## 注入什么时候发生、为什么你能看见
+
+「为什么我看着还是没注入」这个问题，答案在两条通道上：系统提示词里的一段，和界面上的一条。前者决定模型手里有没有规矩，后者才是你眼睛里的证据。这两条不是一回事，混在一起就觉得插件没干活。
+
+### 一、协议段：每次请求重新装配，改完设置下一次请求就换
+
+协议段挂在 `systemPrompt.section`，名字 `team-dispatch:protocol`，`order: 210`（排在 fast-mode 的 `520` 之前——先读调度规则，再读让它到处派的提速规则）。它的 `text` 不是常量串，是 `(context) => {...}`：宿主每装配一次请求就调一次，函数体里从 `rawConfig` 现算 `cfgForAgent(scope)`，拼 `buildProtocolText(...) + buildDispatchAddendum(...)`（`index.js:430-452`）。
+
+所以「改完设置什么时候生效」的答案是**下一次请求**——不用重启、不用重装、不用重开会话。反过来，把 `text` 写成返回固定字符串的无参函数，就是「设置页存了值、prompt 一个字都不变」，症状是开关像坏的。
+
+### 二、三道闸，决定这一次请求里到底有没有这段话
+
+`text` 被调用时先过三道，任何一道不过就返回空串，装配器把空串当成「没有这一段」整段丢掉，一个 token 都不花：
+
+| 顺序 | 判据 | 位置 | 不过会怎样 |
+|---|---|---|---|
+| 1 | `dispatchOn(rawConfig, switchKeyOf(scope))` | `index.js:433` | 本会话派发开关关着 → 空串 |
+| 2 | `live.enabled` | `index.js:435` | 插件总开关关着 → 空串；启动时就关的话连 section 都不注册（`apply()` 直接 return） |
+| 3 | 沿 `header.parentSession` 上爬找会话 id | `switchKeyOf`，`index.js:409` | 见下 |
+
+第三道值得单说。子代理自己的 id 在 `sessions` 列里没有条目，直接拿它去问派发开关，读到的永远是 `defaultDispatchOn`——于是「这个会话关着」对所有它派出去的活都是假话。所以 `switchKeyOf(agent) = parentSessionOf(agent) ?? sessionKey(agent)`，一直往上找到那个真正点过开关的会话。**读谁的配置**上爬，**存快照**仍按自己的 id，两件事分开。爬的时候带 `visited` 防环。
+
+### 三、界面上那一条，来自 pre-step 的 notice
+
+系统提示词在界面上不出折叠行——`systemPrompt.section` 加进去的是 prompt 正文，不是一条消息。面板里出现的「上下文注入 · plugin:team-dispatch · …」只认一种东西：`agent/pre-step` 往 `decision.messages` 里 push 的 user 消息，且 `source = { kind: 'plugin:team-dispatch', form: 'notice', summary }`。
+
+插件每轮发一条，折叠起来就是这句：
+
+> 调度协议已注入 · 模式 B · 复用优先 · 连续派发
+
+展开是正文，约 300 字，写当前生效的六项（派发模式、复用策略、连续派发、子代理中断、命名要求、每轮拦截上限）和四条硬门槛（spawn 前先 `team_task_create`、create 带 `write_scopes`、claim 带 `expected_revision`、complete 后 delete）。文案从 `live` 现算，不是常量——它显示的就是这一段真的在说什么。
+
+实现上的几条取舍：
+
+- **每轮一条，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`（`index.js:869`），`presenceTurn` 在 `src/state.js:66` 的 `emptySnapshot()` 里初始成 `-1`。
+- **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；presence 是一张收据，往后放（`index.js:865` 起）。这不只是排版问题：`test/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，presence 排最前就会被当成催收取走；`工具/smoke.mjs` 已经改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。
+- **`summary` 上限 120 字**（`index.js:99` 的 `SUMMARY_MAX`，宿主折叠行的截断上限）；当前这条实测 28 字。
+- **`kind` 必须是 `plugin:<name>`。** 裸 `kind: 'plugin'` 会被会话格式 v4 的编码器拒掉，报 `SessionFormatError: format v4 message requires a producer-owned source kind`；而且它是在落盘事件时抛的、跑在 `agent/pre-step` 处理器之外，表现是整个 turn 失败。
+
+一句话收口：**看不见不等于没注入**——`section` 在 prompt 里，界面不显示；**看得见的那一行来自 pre-step**，是你的收据。两条都要在，插件才算真的在工作。
 
 ## 回滚
 

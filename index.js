@@ -242,6 +242,53 @@ function createNoticeMessage (text, summary) {
 }
 
 /**
+ * The visible half of the protocol section.
+ *
+ * The section is prompt text, and prompt text produces no row the reader can
+ * click, so nothing in the panel shows whether the rules are on. This notice is
+ * the receipt: what the section currently says, plus the four preconditions the
+ * gates refuse on. Sent once per turn, never per step — a step is often just one
+ * tool call, and a line per step would bury the conversation.
+ *
+ * @param {object} live - the resolved config for this agent.
+ * @param {'A'|'B'|undefined} mode - the dispatch mode in force.
+ * @param {boolean} dispatch - whether this conversation's dispatch switch is on.
+ * @returns {object} a frozen notice message.
+ */
+function presenceNotice (live, mode, dispatch = true) {
+  const modeText = mode === 'A'
+    ? '模式 A（能派都派，主代理只拆解判定汇总）'
+    : mode === 'B'
+      ? '模式 B（主代理也占一条任务，收工同样 complete+delete）'
+      : '派发模式未指定'
+  const reuse = live.reusePolicy === 'new'
+    ? '每次新开代理，不查花名册'
+    : '复用优先，职责重叠先 send_message 唤醒老代理'
+  const redispatch = live.redispatchNudge === false
+    ? '连续派发（补充提醒已关，规则仍作数）'
+    : '连续派发，收到一个结果就判定并立刻派下一批'
+  const resume = live.resumeInterrupted === false
+    ? '子代理中断后由主代理接手'
+    : '子代理中断先 send_message 救，两次救不回才接手'
+  const naming = live.meaningfulSubject === false
+    ? '名字不作要求'
+    : '子代理要有能看出在做什么的名字'
+  const cap = Number.isFinite(live.maxBlockedPerTurn) && live.maxBlockedPerTurn > 0
+    ? `每轮最多拦 ${Math.floor(live.maxBlockedPerTurn)} 次`
+    : '每轮拦截按默认上限'
+  const text = dispatch
+    ? [
+        `调度协议已注入（${TAG}）。当前生效：${modeText}、${reuse}、${redispatch}、${resume}、${naming}、${cap}。`,
+        '四条硬门槛：spawn 前必须先 team_task_create；create 必须带 write_scopes；claim 必须带 expected_revision；complete 之后必须 delete。',
+      ].join('')
+    : `调度协议本会话未注入（${TAG}）：派发开关关着，协议段按空串装配，不进提示词。三条催办（催收 / 连续派发 / 催删）也一并停用。打开派发后，下一次请求就会注入。`
+  const summary = dispatch
+    ? `调度协议已注入 · 模式${mode === 'A' || mode === 'B' ? ` ${mode}` : ''} · ${live.reusePolicy === 'new' ? '每次新开' : '复用优先'} · ${live.redispatchNudge === false ? '连续派发已关' : '连续派发'}`
+    : '调度协议未注入 · 本会话派发关着'
+  return createNoticeMessage(text, summary)
+}
+
+/**
  * Insert notices right after the last claimed message.
  *
  * Appending them at the end would split the tool-call group the step just
@@ -732,9 +779,14 @@ export function apply (ctx, rawConfig) {
     if (!decision || decision.kind !== 'enter') return decision
     try {
       const key = sessionKey(payload?.agent)
-      if (!dispatchOn(rawConfig, switchKeyOf(payload?.agent))) return decision
       const live = cfgForAgent(payload?.agent)
       if (!live.enabled) return decision
+      // The dispatch switch governs the gates and the reminders, not whether the
+      // plugin exists. The presence receipt below sits outside this flag on
+      // purpose: if you installed the plugin, the protocol is in the prompt and
+      // you are entitled to see it — being told it is off is information, not
+      // noise. So the flag reaches the three reminder blocks, nothing else.
+      const dispatch = dispatchOn(rawConfig, switchKeyOf(payload?.agent))
 
       const snap = store.snapshotFor(key)
       // A resumed session is a new process with an empty snapshot. Its own log
@@ -751,7 +803,7 @@ export function apply (ctx, rawConfig) {
 
       // Gate 4: open tasks with nothing new dispatched. Capped at two per
       // session so it stays a correction, not background noise.
-      if (live.litterNudges) {
+      if (dispatch && live.litterNudges) {
         const text = litterNudge({ snap })
         if (text !== '') {
           snap.litterNudges += 1
@@ -779,7 +831,7 @@ export function apply (ctx, rawConfig) {
       if (resultTurn !== undefined && resultTurn === snap.turn && snap.redispatchNudgedTurn !== snap.turn) {
         const justDispatched = snap.lastSpawnTurn === snap.turn
         const boardChanged = snap.lastBoardTurn === snap.turn
-        if (live.redispatchNudge && !boardChanged && !justDispatched) {
+        if (dispatch && live.redispatchNudge && !boardChanged && !justDispatched) {
           snap.redispatchNudgedTurn = snap.turn
           notices.push(createNoticeMessage(redispatchNudge(), 'team-dispatch: redispatch after a teammate result'))
           ledger({
@@ -793,7 +845,7 @@ export function apply (ctx, rawConfig) {
       // Completed-but-still-on-the-board tasks. Runs after the litter reminder
       // on purpose: litter is about work not done, purge is about bookkeeping
       // after work is done, so if only one fits the reader needs the first.
-      const purge = purgeNudge({ snap, cfg: live })
+      const purge = dispatch ? purgeNudge({ snap, cfg: live }) : null
       if (purge !== null && purge.text !== '') {
         snap.purgeNudgedTurn = snap.turn
         const nudged = snap.purgeNudged instanceof Map ? snap.purgeNudged : new Map()
@@ -818,6 +870,17 @@ export function apply (ctx, rawConfig) {
             tool: 'agent/pre-step', taskBoard: taskStats(snap).created, reason: id,
           })
         }
+      }
+
+      // Last on purpose. The three blocks above are about work that is owed, and
+      // a reader who only skims the first line has to see those first; this one
+      // is a receipt for a section that never shows up in the panel. One per
+      // turn, because most steps are a single tool call. Unconditional on the
+      // dispatch switch (see `dispatch` above): the section is in the prompt
+      // either way, and when it is empty the receipt says so.
+      if (snap.presenceTurn !== snap.turn) {
+        snap.presenceTurn = snap.turn
+        notices.push(presenceNotice(live, dispatchModeFor(rawConfig, key), dispatch))
       }
 
       if (notices.length === 0) return decision

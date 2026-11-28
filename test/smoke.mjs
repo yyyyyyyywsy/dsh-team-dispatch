@@ -365,7 +365,9 @@ console.log('\n== 闸门 4：烂尾催收 ==')
     const messages = []
     for (let i = 0; i < turn; i += 1) messages.push({ role: 'user', content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } })
     const decision = await holder.ctx.run('agent/pre-step', { agent: { id: 'sess-litter' }, messages, step: turn }, async () => ({ kind: 'enter', messages }))
-    const notices = (decision.messages ?? []).filter((message) => message?.source?.kind === 'plugin:team-dispatch')
+    // 按 summary 精确取催收那一条。pre-step 现在每轮还会发一条 presence，
+    // 按 kind 过滤再取 [0] 会把「这一轮只有 presence」也当成催收收进来。
+    const notices = (decision.messages ?? []).filter((message) => message?.source?.summary === CODE.LITTER_NUDGE)
     if (notices.length > 0) nudgeTexts.push(notices[0].content[0].text)
   }
   check('建了任务没完成会被催', nudgeTexts.length >= 1, String(nudgeTexts.length))
@@ -373,6 +375,78 @@ console.log('\n== 闸门 4：烂尾催收 ==')
   check('同一会话最多催 2 次', nudgeTexts.length <= 2, String(nudgeTexts.length))
   const nudgeLines = readFileSync(m2, 'utf8').trim().split('\n').map(JSON.parse).filter((line) => line.code === CODE.LITTER_NUDGE)
   check('台账记了 TEAM_LITTER_NUDGE', nudgeLines.length >= 1, String(nudgeLines.length))
+}
+
+console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
+{
+  // 协议段走 systemPrompt.section，界面上没有折叠行；用户能看见的那条「上下文注入」
+  // 只能来自 pre-step 往 messages 里 push 的 notice。这组断言钉的就是那条。
+  const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+  const PRESENCE = '调度协议已注入'
+  const presences = (decision) => (decision.messages ?? [])
+    .filter((m) => m?.source?.kind === 'plugin:team-dispatch' && String(m?.source?.summary ?? '').startsWith(PRESENCE))
+
+  const holder = fakeContext()
+  const mp = join(dir, 'm-presence.jsonl')
+  apply(holder.ctx, { ...config, metricsPath: mp, rosterPath: join(dir, 'roster-presence.md') })
+  const sid = 'sess-presence'
+  const boot = (messages, step) => holder.ctx.run('agent/pre-step',
+    { agent: { id: sid }, messages, step }, async () => ({ kind: 'enter', messages }))
+
+  const messages = [userMsg('开工')]
+  const first = presences(await boot(messages, 1))
+  check('第一轮首步有一条 presence', first.length === 1, String(first.length))
+  check('presence 的 source.kind 是 plugin:team-dispatch',
+    first[0]?.source?.kind === 'plugin:team-dispatch', first[0]?.source?.kind)
+  check('presence 的 source.form 是 notice',
+    first[0]?.source?.form === 'notice', first[0]?.source?.form)
+  check('presence 的 summary ≤ 120 字（宿主截断上限）',
+    (first[0]?.source?.summary ?? '').length <= 120, String((first[0]?.source?.summary ?? '').length))
+  check('presence 文本点名四条硬门槛',
+    ['team_task_create', 'write_scopes', 'expected_revision', 'delete'].every((word) => (first[0]?.content?.[0]?.text ?? '').includes(word)),
+    (first[0]?.content?.[0]?.text ?? '').slice(0, 60))
+
+  const sameTurn = presences(await boot(messages, 2))
+  check('同一轮第二步不再发 presence', sameTurn.length === 0, String(sameTurn.length))
+
+  const secondTurn = [userMsg('开工'), userMsg('继续')]
+  const nextTurn = presences(await boot(secondTurn, 1))
+  check('下一轮会再发一条', nextTurn.length === 1, String(nextTurn.length))
+
+  // 关掉开关：一条 notice 都不该出现
+  const offHolder = fakeContext()
+  apply(offHolder.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-presence-off.jsonl'),
+    rosterPath: join(dir, 'roster-presence-off.md'),
+    sessions: JSON.stringify({ 'sess-presence-off': { dispatchOn: false } }),
+  })
+  const offMsgs = [userMsg('开工')]
+  const off = await offHolder.ctx.run('agent/pre-step',
+    { agent: { id: 'sess-presence-off' }, messages: offMsgs, step: 1 }, async () => ({ kind: 'enter', messages: offMsgs }))
+  check('dispatchOn:false 时一条 presence 都没有', presences(off).length === 0, String(presences(off).length))
+  check('dispatchOn:false 时连 nudge 通道也全空',
+    (off.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch').length === 0,
+    String((off.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch').length))
+
+  // 排序：同一轮既有催收又有 presence 时，催收必须在前面。
+  const orderHolder = fakeContext()
+  apply(orderHolder.ctx, {
+    ...config,
+    metricsPath: join(dir, 'm-presence-order.jsonl'),
+    rosterPath: join(dir, 'roster-presence-order.md'),
+  })
+  const orderSid = 'sess-presence-order'
+  await orderHolder.ctx.run('tools/post-execute',
+    { name: 'team_task_create', arguments: {}, agent: { id: orderSid } },
+    { structured: { id: 'task-order', status: 'pending' } })
+  const orderMsgs = [userMsg('开工')]
+  const mixed = await orderHolder.ctx.run('agent/pre-step',
+    { agent: { id: orderSid }, messages: orderMsgs, step: 1 }, async () => ({ kind: 'enter', messages: orderMsgs }))
+  const lane = (mixed.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch')
+  check('同一轮两条 notice：催收在前', lane[0]?.source?.summary === CODE.LITTER_NUDGE, lane[0]?.source?.summary)
+  check('同一轮两条 notice：presence 在末位',
+    String(lane.at(-1)?.source?.summary ?? '').startsWith(PRESENCE), lane.at(-1)?.source?.summary)
 }
 
 console.log('\n== 花名册 ==')

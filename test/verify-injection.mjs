@@ -1,9 +1,10 @@
 /**
  * 端到端验证协议段注入链路。
  *
- * 走的是真 apply + 真 section text 回调，只把 ctx 换成假的。四条断言分别对应
+ * 走的是真 apply + 真 section text 回调，只把 ctx 换成假的。前四条断言对应
  * 「父会话开着子代理能拿到」「父会话关着子代理拿不到」「改配置下一轮就生效」
- * 「meaningfulSubject 开关能翻文案」。
+ * 「meaningfulSubject 开关能翻文案」；后三条钉 pre-step 那条 presence notice——
+ * 协议段在界面上没有折叠行，用户能看见的注入提示只有这一条。
  *
  *   node 工具/verify-injection.mjs
  */
@@ -179,5 +180,87 @@ console.log('\n== 断言 4：meaningfulSubject 开关翻文案 ==')
   check('开着时出现一次', hits === 1, `count=${hits}`)
 }
 
+// presence notice：协议段是提示词，界面不出折叠行，用户能看见的那条靠 pre-step 塞进 messages
+const userMsg = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+const PRESENCE_PREFIX = '调度协议已注入'
+const presences = (decision) => (decision?.messages ?? [])
+  .filter((message) => message?.source?.kind === 'plugin:team-dispatch'
+    && String(message?.source?.summary ?? '').startsWith(PRESENCE_PREFIX))
+
+const bootAsChild = async (fake, messages, step) => fake.ctx.run(
+  'agent/pre-step',
+  { agent: childAgent, messages, step },
+  async () => ({ kind: 'enter', messages }),
+)
+
+console.log('\n== 断言 5：presence 每轮一条，且带当前配置 ==')
+{
+  const fake = withTree(fakeContext())
+  apply(fake.ctx, {
+    ...baseConfig,
+    metricsPath: join(dir, 'm-presence.jsonl'),
+    rosterPath: join(dir, 'roster-presence.md'),
+    dispatchMode: 'B',
+    sessions: JSON.stringify({ 'conv-parent': { dispatchOn: true } }),
+  })
+
+  const first = presences(await bootAsChild(fake, [userMsg('开工')], 1))
+  check('首步恰好一条 presence', first.length === 1, String(first.length))
+  check('source.kind 是 plugin:team-dispatch', first[0]?.source?.kind === 'plugin:team-dispatch', first[0]?.source?.kind)
+  check('source.form 是 notice', first[0]?.source?.form === 'notice', first[0]?.source?.form)
+  const summary = String(first[0]?.source?.summary ?? '')
+  check('summary 以「调度协议已注入」开头', summary.startsWith(PRESENCE_PREFIX), summary)
+  check('summary 不超过 120 字', summary.length <= 120, String(summary.length))
+  const presenceText = String(first[0]?.content?.[0]?.text ?? '')
+  check('文本含四条硬门槛', ['team_task_create', 'write_scopes', 'expected_revision', 'delete'].every((word) => presenceText.includes(word)), presenceText.slice(0, 80))
+  check('文本带当前派发模式 B', presenceText.includes('模式 B'), presenceText.slice(0, 60))
+
+  const sameTurn = presences(await bootAsChild(fake, [userMsg('开工')], 2))
+  check('同一轮第二步不再发', sameTurn.length === 0, String(sameTurn.length))
+
+  const nextTurn = presences(await bootAsChild(fake, [userMsg('开工'), userMsg('继续')], 1))
+  check('下一轮首步再发一条', nextTurn.length === 1, String(nextTurn.length))
+}
+
+console.log('\n== 断言 6：父会话关着，presence 和协议段一起没有 ==')
+{
+  const fake = withTree(fakeContext())
+  apply(fake.ctx, {
+    ...baseConfig,
+    metricsPath: join(dir, 'm-presence-off.jsonl'),
+    rosterPath: join(dir, 'roster-presence-off.md'),
+    sessions: JSON.stringify({ 'conv-parent': { dispatchOn: false } }),
+  })
+  const off = await bootAsChild(fake, [userMsg('开工')], 1)
+  check('presence 条数为 0', presences(off).length === 0, String(presences(off).length))
+  check('协议段仍在册（不是段丢了）', fake.sections.length === 1, String(fake.sections.length))
+  check('协议段 text 是空串', fake.sections[0].text({ agent: childAgent }) === '', '非空')
+}
+
+console.log('\n== 断言 7：presence 跟着 live config 装配，不是常量 ==')
+{
+  const modeOf = async (dispatchMode) => {
+    const fake = withTree(fakeContext())
+    apply(fake.ctx, {
+      ...baseConfig,
+      metricsPath: join(dir, `m-mode-${dispatchMode}.jsonl`),
+      rosterPath: join(dir, `roster-mode-${dispatchMode}.md`),
+      dispatchMode,
+      sessions: JSON.stringify({ 'conv-parent': { dispatchOn: true } }),
+    })
+    const one = presences(await bootAsChild(fake, [userMsg('开工')], 1))[0]
+    return { summary: String(one?.source?.summary ?? ''), text: String(one?.content?.[0]?.text ?? '') }
+  }
+  const b = await modeOf('B')
+  const a = await modeOf('A')
+  check('B 版 summary 标「模式 B」', b.summary.includes('模式 B'), b.summary)
+  check('A 版 summary 标「模式 A」', a.summary.includes('模式 A'), a.summary)
+  check('两版文本不一样', a.text !== b.text && a.text.length > 0, `a=${a.text.length} b=${b.text.length}`)
+}
+
+// 这只证明插件的回调和 notice 构造对。宿主是否每次装配都真调 text 回调、
+// context.agent 是否真带 session.header、界面是否真把 form:'notice' 折成一行，
+// 在假 ctx 里全是假定——它挡的是「插件逻辑写错」，挡不住「宿主没调」。
+console.log('\n注：假 ctx 只证明插件侧行为；宿主侧调用时机与界面折叠未验。')
 console.log(`\n${passed} 通过 / ${failed} 失败`)
 process.exit(failed === 0 ? 0 : 1)

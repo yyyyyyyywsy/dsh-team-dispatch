@@ -61,6 +61,10 @@ function emptySnapshot () {
     purgeNudgedTurn: -1,
     // How many purge batches were given up on in this session.
     purgeGaveUp: 0,
+    // Turn index of the last "protocol is loaded" notice. The protocol lives in
+    // the prompt, which leaves no row to look at, so this one notice per turn is
+    // the only proof the reader gets that the rules are on.
+    presenceTurn: -1,
   }
 }
 
