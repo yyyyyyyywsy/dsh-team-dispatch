@@ -12,6 +12,7 @@
 |---|---|
 | 协议段常驻注入 | `systemPrompt.section`，`order: 210`（排在 fast-mode 的 `520` 之前，调度规则先于提速规则被读到） |
 | 没有任务板记录就 spawn | 拒绝，`TEAM_DISPATCH_REQUIRED` |
+| 花名册里有职责重叠的老代理、本轮还没查过花名册就 spawn | 拒绝，`TEAM_REUSE_REQUIRED` |
 | 建任务不带 `write_scopes` | 拒绝，`TEAM_TASK_NEEDS_SCOPE` |
 | `claim` 不带正整数 `expected_revision` | 拒绝，`TEAM_CLAIM_NEEDS_REVISION` |
 | 任务建了不收口 | 下一步提醒，`TEAM_LITTER_NUDGE`（每会话最多 2 次） |
@@ -83,7 +84,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `mode` | `enforce` 返回 `{kind:'deny'}` 真拦；`warn` 只写一条 `event: 'deny'` 台账后放行，用来量「开了会拦多少次」 | `enforce` |
 | `defaultDispatchOn` | 某会话在 `sessions` 里没有自己的条目时，派发开关的初值 | `true` |
 | `dispatchMode` | `A` 全部派出去、主代理只做拆解与汇总；`B` 主代理也在板上占一条 owner 任务。写进协议附加段，每次请求重算 | `A` |
-| `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理；`new` 每次都新派。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
+| `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理：spawn 时插件会拿这次的 `description` 去查花名册，查得到候选就拒一次 `TEAM_REUSE_REQUIRED`，直到本轮调用过 `team_roster action=match`。`new` 每次都新派，整条闸门关掉。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
 | `sessions` | 会话级覆盖列，形如 `{"会话id":{"dispatchOn":true,"dispatchMode":"A"}}`，由界面两半自动维护，不是手改项 | `''` |
 | `followMainModel` | 主对话换了模型之后，新派的子代理要不要跟着换。开 → 协议里明写「不要在 prompt 里钉死某个模型名」；关 → 钉在 `subagentModel` 上。已经在跑的子代理不换（宿主调用前就冻结了参数） | `true` |
 | `subagentModel` | `same` 跟随主对话；具体值只能作为**要求**写进 prompt 与台账（参数已冻结，插件改不了） | `same` |
@@ -251,7 +252,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 
 | 开关 | 注入内容 |
 |---|---|
-| `reusePolicy` | `reuse` → 「## 复用优先」（先 `team_roster` match/list，职责重叠就 `send_message` 唤醒）；`new` → 「## 每次新派」（明说不要去翻花名册找可复用的） |
+| `reusePolicy` | `reuse` → 「## 复用优先」（先 `team_roster` match/list，职责重叠就 `send_message` 唤醒）；`new` → 「## 每次新派」（明说不要去翻花名册找可复用的）。这两段不只是文案：`reuse` 时 `decideSpawn` 会真的拦一次 `TEAM_REUSE_REQUIRED` |
 | 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
 | `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
 | `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换，已经在跑的不换）；关 → 「## 模型不跟随主对话」（按固定模型来） |
@@ -327,7 +328,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 实现上的几条取舍：
 
 - **一轮一条 `turn`，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`，`presenceTurn` 在 `src/state.js` 的 `emptySnapshot()` 里初始成 `-1`。
-- **每个由头各记一个戳，只有自己写自己的。** `settings` 比签名、`reply` 记 `presenceReply`、`user` 记 `presenceUserTurn`。这里踩过一个真坑：最初命中之后无差别写满所有戳，结果首轮那条 `turn` 把 `presenceReply` 也占了，于是「子代理回报」永远被判成「已经说过了」，那条一次都不会出现——**四组断言全绿，功能是死的**。现在只有 `presenceWhy === 'reply'` 时才写 `presenceReply`。
+- **每个由头各记一个戳，只有自己写自己的。** `settings` 比签名、`reply` 记 `presenceReply`、`user` 记 `presenceUserSig`（用户消息内容的指纹，不是 turn 号——宿主 turn 会卡住，卡住之后靠 turn 判据就再也说不出「你插了话」）。这里踩过一个真坑：最初命中之后无差别写满所有戳，结果首轮那条 `turn` 把 `presenceReply` 也占了，于是「子代理回报」永远被判成「已经说过了」，那条一次都不会出现——**四组断言全绿，功能是死的**。现在只有 `presenceWhy === 'reply'` 时才写 `presenceReply`。
 - **`reply` 的判据必须是 `resultTurn === snap.turn`。** 写成 `resultTurn !== undefined` 的话，上一轮那次回报会在本轮每一步都重播一遍。
 - **`user` 的判据是宿主的 `payload.turn`，不是数 `messages` 里的用户条数。** `pre-step` 收到的 `messages` 是**这一步之前**的那批历史，你刚打进去的那句还没进来——按条数数，插话永远不改变计数，`user` 这条就一次都不会发。真踩过：台账里 `turn` 四条、`reply` 一条，`user` 与 `settings` 各 0 条，而当时连插了六句。现在 `index.js` 读 `payload.turn`（宿主本来就在发，`step` 也一直是从这儿读的），读不到才回落数条数。
 - **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；收据往后放。这不只是排版问题：`工具/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，收据排最前就会被当成催收取走；现在改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。

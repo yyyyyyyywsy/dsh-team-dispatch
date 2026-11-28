@@ -249,6 +249,37 @@ function createNoticeMessage (text, summary) {
 }
 
 /**
+ * 一条用户消息的稳定指纹。
+ *
+ * 「用户插话了」原来靠 turn 变了来判，可宿主的 payload.turn 会在上下文压缩后
+ * 卡住或回退，turn 不动这一路就永远不再触发。消息本身不会卡：同一条消息指纹
+ * 不变，换了一条就变。优先用 message.id，没有 id 就按内容算长度 + FNV-1a +
+ * 前 160 字，够区分两条不同的发言。
+ *
+ * @param {unknown} messages - payload.messages。
+ * @returns {string} 指纹，没有用户消息时是空串。
+ */
+function userSigOf (messages) {
+  if (!Array.isArray(messages)) return ''
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (!message || typeof message !== 'object') continue
+    if (message.role !== 'user') continue
+    const kind = message.source && typeof message.source === 'object' ? message.source.kind : undefined
+    if (typeof kind === 'string' && kind.startsWith('plugin')) continue
+    if (typeof message.id === 'string' && message.id !== '') return message.id
+    const body = JSON.stringify(message.content) ?? ''
+    let hash = 0x811c9dc5
+    for (let j = 0; j < body.length; j += 1) {
+      hash ^= body.charCodeAt(j)
+      hash = Math.imul(hash, 0x01000193) >>> 0
+    }
+    return `${body.length}:${hash.toString(16)}:${body.slice(0, 160)}`
+  }
+  return ''
+}
+
+/**
  * The visible half of the protocol section.
  *
  * The section is prompt text, and prompt text produces no row the reader can
@@ -605,12 +636,26 @@ export function apply (ctx, rawConfig) {
         // back "unknown tool" in this session.
         const admission = toolAdmitted(exec, BOARD_CREATE)
         const boardAvailable = !snap.boardMissing && !(admission.known && !admission.admitted)
+        // Gate 5 needs candidates before it can decide whether reuse was even
+        // possible. Reading them here rather than asking the model to keeps the
+        // gate honest: the roster is consulted on every spawn, and the model is
+        // only refused when a genuine overlap exists. This read does not stamp
+        // rosterMatchTurn — that stamp means "the model looked", which is what
+        // the gate is asking for; the plugin looking on its behalf would make
+        // the gate pass itself.
+        const spawnText = typeof args.description === 'string' && args.description.trim() !== ''
+          ? args.description
+          : typeof args.prompt === 'string' ? args.prompt.slice(0, 300) : ''
+        const reuseCandidates = live.reusePolicy === 'new' || spawnText === ''
+          ? []
+          : roster.match(spawnText, 5).records
         const decision = decideSpawn({
           snap,
           cfg: live,
           tool,
           owner: typeof args.name === 'string' ? args.name : undefined,
           boardAvailable,
+          roster: reuseCandidates,
         })
         // Only a call that actually went out counts as a dispatch. A denied one
         // did not put anyone to work, and counting it would suppress the
@@ -970,6 +1015,7 @@ export function apply (ctx, rawConfig) {
         dispatch, mode, live.reusePolicy, live.redispatchNudge, live.resumeInterrupted,
         live.meaningfulSubject, live.maxBlockedPerTurn, live.autoPurgeCompleted, live.purgeTiming,
       ])
+      const userSig = userSigOf(payload?.messages)
       let presenceWhy = ''
       if (snap.presenceSettings === '') presenceWhy = 'turn'
       else if (snap.presenceSettings !== settingsSig) presenceWhy = 'settings'
@@ -977,7 +1023,9 @@ export function apply (ctx, rawConfig) {
       // already been reported, and matching only "some result exists" would
       // re-announce it on every step for the rest of the session.
       else if (resultTurn !== undefined && resultTurn === snap.turn && snap.presenceReply !== snap.turn) presenceWhy = 'reply'
-      else if (snap.presenceTurn !== snap.turn) presenceWhy = 'user'
+      // 两条路都算插话：turn 动了（真插话的 messages 是上一步的批次，里面还没有
+      // 刚打的那句），或者消息本身换了（turn 被宿主钉死时只剩这一条能走）。
+      else if (snap.presenceTurn !== snap.turn || (userSig !== '' && userSig !== snap.presenceUserSig)) presenceWhy = 'user'
       if (presenceWhy !== '') {
         // The dispatch flip gets its own wording: it changes what the whole
         // paragraph means, and "协议已按新配置重新装配" reads as a tweak.
@@ -991,6 +1039,10 @@ export function apply (ctx, rawConfig) {
         // report check then saw its own stamp already at this turn and stayed
         // quiet, so the one trigger the user asked for never fired.
         if (presenceWhy === 'reply') snap.presenceReply = snap.turn
+        // 首轮走 turn 的时候顺手记下当时看到的指纹，否则下一轮同一条消息会被
+        // 当成「你插了话」再报一次。只有 user 和首轮 turn 写这一格。
+        if (presenceWhy === 'turn' && snap.presenceUserSig === '') snap.presenceUserSig = userSig
+        if (presenceWhy === 'user') snap.presenceUserSig = userSig
         notices.push(presenceNotice(live, mode, dispatch, presenceWhy))
         ledger({
           session: key, turn: snap.turn, event: 'nudge',

@@ -71,7 +71,9 @@ function emptySnapshot () {
     presenceTurn: -1,
     presenceSettings: '',
     presenceReply: -1,
-    presenceUserTurn: -1,
+    // 最后一次见到的那条用户消息的指纹。turn 会被宿主钉住，消息不会，
+    // 所以「用户插话了」看这一格。只有 user 由头（和首轮 turn）写它。
+    presenceUserSig: '',
     // What the dispatch switch was when the receipt last fired. A flip is worth
     // its own sentence: "re-assembled with the new config" reads like a tweak,
     // while "dispatch is off from now on" is the whole paragraph changing.
@@ -81,6 +83,12 @@ function emptySnapshot () {
     // the text it started with; if the plan changed halfway through, nothing
     // in that text says so. This is the one place that speaks up inside a turn.
     recheckTurn: -1,
+    // 本 turn 有没有调过 team_roster action=match，以及那次咨询到的高分候选名。
+    // per-turn 不是 per-session：闸门管的是「这一次派发之前有没有先看一眼花名册」。
+    // 一个 turn 里看一次就够，下一轮换了任务就得重新看；做成 per-session 的话，
+    // 第一个 turn 咨询过之后整场都放行，等于又退回靠自觉。
+    rosterMatchTurn: -1,
+    rosterMatchedNames: [],
   }
 }
 
@@ -166,6 +174,36 @@ export function enterTurn (snap, turn) {
   // A `this_turn` serial declaration expires with the turn that made it; a
   // `this_session` one survives on purpose.
   if (snap.soloAck && snap.soloAck.scope === 'turn') snap.soloAck = null
+}
+
+/**
+ * 记下本 turn 咨询过花名册，以及咨询到的候选名。
+ *
+ * 写的是 `snap.turn` 而不是时间戳：turn 由 `enterTurn` 推进，回放和压缩都不会
+ * 让它倒退，所以「同一 turn」这个判断不会被一次重放或一次窗口化打乱。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string[]} [names] - 这次 match 命中的候选名。
+ */
+export function noteRosterMatch (snap, names) {
+  if (!snap) return
+  snap.rosterMatchTurn = snap.turn
+  snap.rosterMatchedNames = Array.isArray(names)
+    ? names.filter((name) => typeof name === 'string' && name !== '')
+    : []
+}
+
+/**
+ * 本 turn 是否咨询过花名册。
+ *
+ * 只认同一 turn：上一轮看过不算，下一轮换任务要重新看。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {boolean}
+ */
+export function rosterMatchThisTurn (snap) {
+  if (!snap || !Number.isFinite(snap.rosterMatchTurn)) return false
+  return snap.rosterMatchTurn >= 0 && snap.rosterMatchTurn === snap.turn
 }
 
 /**

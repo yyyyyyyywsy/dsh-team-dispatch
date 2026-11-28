@@ -10,7 +10,7 @@
 
 import { CODE, SERIAL_REASONS, SERIAL_REASON_CODES } from './protocol.js'
 import { decideSerialAck } from './guard.js'
-import { taskStats } from './state.js'
+import { noteRosterMatch, taskStats } from './state.js'
 
 const SERIAL_ACK = 'team_serial_ack'
 const ROSTER = 'team_roster'
@@ -167,6 +167,9 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey }) {
       }
       if (action === 'match') {
         const result = roster.match(args.query, args.limit)
+        // 闸门靠这个戳放行：本 turn 咨询过花名册，spawn 才不被 REUSE_REQUIRED 拒。
+        // 只写名字不写查询词——放行判据是「看过」，不是「查得准」。
+        noteRosterMatch(store.snapshotFor(key), result.records.map((record) => record.name))
         ledger({
           session: key,
           turn: store.snapshotFor(key).turn,

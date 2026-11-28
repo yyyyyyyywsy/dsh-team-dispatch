@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { taskStats } from './state.js'
+import { rosterMatchThisTurn, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -47,9 +47,11 @@ export function note (kind, extra) {
  * @param {string} input.tool - the tool being called.
  * @param {string} [input.owner] - a spawn target name, recorded in the ledger.
  * @param {boolean} [input.boardAvailable] - whether the board tools exist in this step.
+ * @param {Array<{name?: string, scope?: string}>} [input.roster] - 花名册里与本任务职责重叠的候选。
+ *   不传就是没有候选，闸门永不触发——这是这一版接线前的默认行为。
  * @returns {{kind: 'allow'|'deny'|'allow-over-cap', event: string, reason?: string, code?: string, info?: object}}
  */
-export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true }) {
+export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [] }) {
   if (!boardAvailable) {
     // Team mode is off: the four board tools are not registered at all. A gate
     // that demands one would be impossible to satisfy and would block every
@@ -72,6 +74,29 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true }) 
   }
   if (taskStats(snap).created > 0) {
     return { kind: 'allow', event: 'allow', reason: 'task-board-present', owner }
+  }
+  // Gate 5 — 复用优先。这条以前只是 prompt 里的一句话：台账 72 次 dispatch 只有
+  // 5 次 roster_hit，说明「先看花名册」全靠自觉。它只在调用方真给了候选时才拦：
+  // 没有候选就不知道有老代理可复用，在那里拒绝等于拦住诚实的派发。index.js 目前
+  // 不传 roster，所以这一版的行为与今天逐字节一致。
+  if (Array.isArray(roster) && roster.length > 0 && cfg.reusePolicy !== 'new' && !rosterMatchThisTurn(snap)) {
+    const named = roster.slice(0, 5).map((record) => {
+      const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
+      const scope = record && typeof record.scope === 'string' ? record.scope.trim() : ''
+      return scope === '' ? name : `${name}（${scope.slice(0, 40)}）`
+    })
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REUSE_REQUIRED,
+      reason: [
+        `花名册里有 ${roster.length} 个职责重叠的老代理：${named.join('、')}，${tool} 被拒绝。`,
+        '下一步：先 team_roster action=match（query 写这次的任务描述）确认候选，或直接 send_message 唤醒其中一个，',
+        '并在消息里补「上次之后发生了什么 / 卡在哪 / 下一步做什么」。',
+        '确实要新开，就在回复里说明为什么这些候选都不合适，然后本 turn 再派。',
+      ].join(''),
+      owner,
+    }
   }
   const cap = Number.isFinite(cfg.maxBlockedPerTurn) ? Math.max(0, Math.floor(cfg.maxBlockedPerTurn)) : 3
   if (snap.deniedInTurn >= cap) {

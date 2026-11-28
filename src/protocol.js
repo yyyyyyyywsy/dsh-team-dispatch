@@ -22,6 +22,7 @@ export const CODE = Object.freeze({
   REDISPATCH_NUDGE: 'TEAM_REDISPATCH_NUDGE',
   RECHECK_NUDGE: 'TEAM_RECHECK_NUDGE',
   PRESENCE: 'TEAM_PRESENCE',
+  REUSE_REQUIRED: 'TEAM_REUSE_REQUIRED',
 })
 
 /** The three closed exceptions where working serially is legitimate. */
@@ -85,7 +86,9 @@ export function reuseSection (policy) {
   return `## 复用优先
 派发前先 team_roster action=match 或 list 读花名册；职责范围重叠必须用 send_message 唤醒老代理，
 并在消息里补"上次之后发生了什么"。说不出"为什么不派给它"，就是该复用没复用。
-派完当场 team_roster action=append 登记：代理名 | 职责范围 | 干过什么 | 产物路径 | 时间。`
+派完当场 team_roster action=append 登记：代理名 | 职责范围 | 干过什么 | 产物路径 | 时间。
+这一条有闸门：花名册里有职责重叠的老代理时，spawn 会被拒（TEAM_REUSE_REQUIRED），
+直到你调 team_roster action=match 或直接 send_message 唤醒其中一个。`
 }
 
 /**
