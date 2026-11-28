@@ -161,14 +161,14 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 
 | 文件 | 打包副本 `test/` | 工作区 `工具/` |
 |---|---|---|
-| `smoke.mjs` | 109 通过 1 失败 | 121 通过 0 失败 |
+| `smoke.mjs` | 122 通过 0 失败 | 122 通过 0 失败 |
 | `ui-selftest.mjs` | 244 通过 0 失败 | 244 通过 0 失败 |
 | `client-residue.mjs` | 49 通过 0 失败 | 49 通过 0 失败 |
-| `verify-injection.mjs` | 10 通过 0 失败 | 25 通过 0 失败 |
+| `verify-injection.mjs` | 27 通过 0 失败 | 27 通过 0 失败 |
 | `verify-real.mjs` | 不随包发布 | 15 通过 0 失败 |
 | `render-fixtures.mjs` | 5 个 HTML + 5 张 PNG，EXIT=0 | 同左 |
 
-两列不一致是**打包副本落后**，不是功能回归：`test/` 里那版 `smoke.mjs` 还是按 `notices[0]` 取催收的写法，presence 每轮多插一条之后它取错了行；`verify-injection.mjs` 也还没有 presence 那几组断言。工作区 `工具/` 已按 `source.summary` 精确筛，并补齐 presence 断言。以 `工具/` 那一列为准：**454 项，0 失败**（121 + 244 + 49 + 25 + 15）。
+两列同数：包内副本是「以工作区版为内容源、只替换路径行」同步过来的，没删断言也没放宽条件。合计 **457 项，0 失败**（122 + 244 + 49 + 27 + 15）。以前这两列会不一致，原因是包内副本落后——`test/smoke.mjs` 还按 `notices[0]` 取催收、`verify-injection.mjs` 还没有 presence 那几组断言；现在改成每次改完 `工具/` 就同步一次，别再让它们分叉。
 
 另有一项 `verify-real` 只能在装好 DSH 的机器上跑——它核对的是已安装副本的花名册真落盘与备份 sha256，依赖本机路径，所以不随仓库发布。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`test/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
 
@@ -203,8 +203,8 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 
 | 顺序 | 判据 | 位置 | 不过会怎样 |
 |---|---|---|---|
-| 1 | `dispatchOn(rawConfig, switchKeyOf(scope))` | `index.js:433` | 本会话派发开关关着 → 空串 |
-| 2 | `live.enabled` | `index.js:435` | 插件总开关关着 → 空串；启动时就关的话连 section 都不注册（`apply()` 直接 return） |
+| 1 | `dispatchOn(rawConfig, switchKeyOf(scope))` | `index.js:433` | 本会话派发开关关着 → 空串，提示词里这段没有了；但界面上那条收据还在，只是改成说「未注入」 |
+| 2 | `live.enabled` | `index.js:435` | 插件总开关关着 → 空串；启动时就关的话连 section 都不注册（`apply()` 直接 return），收据也不发 |
 | 3 | 沿 `header.parentSession` 上爬找会话 id | `switchKeyOf`，`index.js:409` | 见下 |
 
 第三道值得单说。子代理自己的 id 在 `sessions` 列里没有条目，直接拿它去问派发开关，读到的永远是 `defaultDispatchOn`——于是「这个会话关着」对所有它派出去的活都是假话。所以 `switchKeyOf(agent) = parentSessionOf(agent) ?? sessionKey(agent)`，一直往上找到那个真正点过开关的会话。**读谁的配置**上爬，**存快照**仍按自己的 id，两件事分开。爬的时候带 `visited` 防环。
@@ -218,6 +218,8 @@ node test/verify-injection.mjs # 子代理沿父链找到点过开关的那个�
 > 调度协议已注入 · 模式 B · 复用优先 · 连续派发
 
 展开是正文，约 300 字，写当前生效的六项（派发模式、复用策略、连续派发、子代理中断、命名要求、每轮拦截上限）和四条硬门槛（spawn 前先 `team_task_create`、create 带 `write_scopes`、claim 带 `expected_revision`、complete 后 delete）。文案从 `live` 现算，不是常量——它显示的就是这一段真的在说什么。
+
+**这条不看派发开关。** 派发开关关着的时候协议段是空串，收据照样发，只是改成说「调度协议未注入 · 本会话派发关着」并解释三条催办也一并停了。理由很简单：你装了插件就该看得见它到底在不在干活，关掉是信息，不是噪音。所以开关管的是三块催办和协议段本身，管不到这张收据——`presenceNotice(live, mode, dispatch)` 的第三个参数才是它，`index.js:257`。
 
 实现上的几条取舍：
 

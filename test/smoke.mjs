@@ -413,7 +413,7 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   const nextTurn = presences(await boot(secondTurn, 1))
   check('下一轮会再发一条', nextTurn.length === 1, String(nextTurn.length))
 
-  // 关掉开关：一条 notice 都不该出现
+  // 关掉派发：催办全停，但注入凭据仍然要在——装了插件就该看得见协议段在不在。
   const offHolder = fakeContext()
   apply(offHolder.ctx, {
     ...config,
@@ -424,10 +424,14 @@ console.log('\n== 注入可见性：pre-step 每轮一条 presence ==')
   const offMsgs = [userMsg('开工')]
   const off = await offHolder.ctx.run('agent/pre-step',
     { agent: { id: 'sess-presence-off' }, messages: offMsgs, step: 1 }, async () => ({ kind: 'enter', messages: offMsgs }))
-  check('dispatchOn:false 时一条 presence 都没有', presences(off).length === 0, String(presences(off).length))
-  check('dispatchOn:false 时连 nudge 通道也全空',
-    (off.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch').length === 0,
-    String((off.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch').length))
+  const offNotices = (off.messages ?? []).filter((m) => m?.source?.kind === 'plugin:team-dispatch')
+  check('dispatchOn:false 时仍有一条 presence（装了就该看得见）', offNotices.length === 1, String(offNotices.length))
+  check('dispatchOn:false 时 presence 说的是「未注入」',
+    String(offNotices[0]?.source?.summary ?? '').startsWith('调度协议未注入'),
+    String(offNotices[0]?.source?.summary ?? ''))
+  check('dispatchOn:false 时三条催办一条都不发',
+    offNotices.filter((m) => m?.source?.summary !== (offNotices[0]?.source?.summary ?? '')).length === 0,
+    String(offNotices.length))
 
   // 排序：同一轮既有催收又有 presence 时，催收必须在前面。
   const orderHolder = fakeContext()

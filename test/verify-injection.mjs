@@ -222,7 +222,7 @@ console.log('\n== 断言 5：presence 每轮一条，且带当前配置 ==')
   check('下一轮首步再发一条', nextTurn.length === 1, String(nextTurn.length))
 }
 
-console.log('\n== 断言 6：父会话关着，presence 和协议段一起没有 ==')
+console.log('\n== 断言 6：父会话关着，协议段空串，但凭据仍在并说明未注入 ==')
 {
   const fake = withTree(fakeContext())
   apply(fake.ctx, {
@@ -232,7 +232,12 @@ console.log('\n== 断言 6：父会话关着，presence 和协议段一起没有
     sessions: JSON.stringify({ 'conv-parent': { dispatchOn: false } }),
   })
   const off = await bootAsChild(fake, [userMsg('开工')], 1)
-  check('presence 条数为 0', presences(off).length === 0, String(presences(off).length))
+  const receipts = (off?.messages ?? []).filter((message) => message?.source?.kind === 'plugin:team-dispatch')
+  // 装了插件就该看得见一条凭据——关掉派发不等于插件不存在。
+  check('关着的时候仍有一条凭据', receipts.length === 1, String(receipts.length))
+  check('凭据说的是「未注入」', String(receipts[0]?.source?.summary ?? '').startsWith('调度协议未注入'),
+    String(receipts[0]?.source?.summary ?? ''))
+  check('「已注入」那条不该出现', presences(off).length === 0, String(presences(off).length))
   check('协议段仍在册（不是段丢了）', fake.sections.length === 1, String(fake.sections.length))
   check('协议段 text 是空串', fake.sections[0].text({ agent: childAgent }) === '', '非空')
 }
