@@ -1,0 +1,385 @@
+/**
+ * The plugin config: defaults, volatile unwrapping, and the per-session layer.
+ *
+ * Three things live here because they are the same fact seen from three sides:
+ *
+ * 1. `DEFAULTS` — what a field is worth when nobody set it.
+ * 2. `resolveConfig(raw, overrides)` — the effective value for one request.
+ * 3. `sessionChoice(raw, sessionId)` — the `sessions` column that makes a switch
+ *    per conversation instead of global.
+ *
+ * Why re-resolve instead of freezing at load: the settings page patches fields
+ * into the running fiber, so a snapshot taken at mount is how a switch silently
+ * does nothing until the next restart. `dsh-fast-mode/index.js` re-resolves per
+ * request for the same reason.
+ *
+ * Why the volatile unwrap: the host hands a volatile field over as a frozen
+ * `{ get() }` reference (`createVolatile` in `@deepseek-ai/cosmokit`), not the
+ * value. Reading it directly yields an object, and every `typeof x === 'string'`
+ * check downstream then falls back to its default — which looks like "the
+ * setting is ignored".
+ *
+ * @module dsh-team-dispatch/config
+ */
+
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+export const DEFAULT_ROSTER = join(homedir(), '.dsh', 'agent-roster.md')
+export const DEFAULT_METRICS = join(homedir(), '.dsh', 'team-dispatch-metrics.jsonl')
+export const DEFAULT_BACKUP = join(homedir(), '.dsh', 'agent-roster-backups')
+
+/** The two dispatch stances the tab's segmented control offers. */
+export const DISPATCH_MODES = Object.freeze(['A', 'B'])
+
+/**
+ * How strictly the gates behave.
+ *
+ * There is no `off`: the plugin's own on/off switch already means that, and it
+ * lives on the plugin list. A second "off" inside the form reads as a separate
+ * feature and then disagrees with the master switch. A stored `off` from the
+ * earlier build is migrated to `enabled: false` in `resolveConfig`.
+ */
+export const MODES = Object.freeze(['enforce', 'warn'])
+
+/** A model value that means "whatever the main conversation is running". */
+export const MODEL_FOLLOW = 'same'
+
+/**
+ * How a new piece of work picks its executor.
+ *
+ * Two mutually exclusive switches cannot both be unchecked, and that third state
+ * (neither) is exactly what "decide when the task arrives" means. A radio group
+ * says that in one control; two checkboxes said it in a conflict warning.
+ *
+ * No third option for "try an existing subagent first": that was the same intent
+ * as `reuse`, spelled once as a long-term policy and once as a per-conversation
+ * override. Two controls for one decision is what got it removed.
+ */
+export const REUSE_POLICIES = Object.freeze(['reuse', 'new'])
+
+/** Where the purge reminder fires relative to the completing turn. */
+export const PURGE_TIMINGS = Object.freeze(['next-turn', 'immediate', 'off'])
+
+export const DEFAULTS = Object.freeze({
+  // Group 1 — dispatch policy.
+  enabled: true,
+  mode: 'enforce',
+  defaultDispatchOn: true,
+  dispatchMode: 'A',
+  reusePolicy: 'reuse',
+  // Storage column for the per-session layer; maintained by the UI halves.
+  sessions: '',
+  // Group 2 — subagent runtime.
+  subagentModel: MODEL_FOLLOW,
+  subagentReasoning: MODEL_FOLLOW,
+  subagentGoalMode: false,
+  meaningfulSubject: true,
+  maxBlockedPerTurn: 3,
+  litterNudges: true,
+  redispatchNudge: true,
+  // 子代理中断后是救回来还是自己接。开=先 send_message 叫它继续；关=主对话接手。
+  resumeInterrupted: true,
+  // Group 3 — files and ledger.
+  rosterPath: DEFAULT_ROSTER,
+  metricsPath: DEFAULT_METRICS,
+  rosterBackupDir: DEFAULT_BACKUP,
+  // Group 4 — completed-task cleanup.
+  autoPurgeCompleted: true,
+  purgeTiming: 'next-turn',
+  purgeNudgeLimit: 2,
+  showCompletedInPanel: false,
+  purgeArchive: true,
+})
+
+/**
+ * The fields a form or a panel is allowed to show.
+ *
+ * `sessions` is absent on purpose: it is a storage column the UI halves maintain,
+ * not something anyone edits by hand. `reusePolicy` replaces the `reuseExisting`
+ * / `alwaysSpawnNew` pair the earlier build exposed as two checkboxes.
+ *
+ * `enabled` is absent too: it is the plugin's own on/off, which belongs on the
+ * plugin list where every other plugin's switch lives. Two doors onto the same
+ * switch is how a user turns it off in one place and wonders why the other still
+ * shows it on.
+ */
+export const FORM_FIELDS = Object.freeze([
+  'mode',
+  'defaultDispatchOn',
+  'dispatchMode',
+  'reusePolicy',
+  'subagentModel',
+  'subagentReasoning',
+  'subagentGoalMode',
+  'meaningfulSubject',
+  'maxBlockedPerTurn',
+  'litterNudges',
+  'redispatchNudge',
+  'resumeInterrupted',
+  'rosterPath',
+  'metricsPath',
+  'rosterBackupDir',
+  'autoPurgeCompleted',
+  'purgeTiming',
+  'purgeNudgeLimit',
+  'showCompletedInPanel',
+  'purgeArchive',
+])
+
+/**
+ * Unwrap a volatile reference, if that is what this is.
+ *
+ * Deliberately structural: `isVolatile` from cosmokit keys off a private symbol
+ * the plugin cannot import, and the observable contract is the same — an object
+ * with a `get` function and nothing else worth reading.
+ *
+ * @param {unknown} value - a config value, possibly volatile.
+ * @returns {unknown} the plain value.
+ */
+export function plainConfigValue (value) {
+  if (value === null || typeof value !== 'object') return value
+  if (typeof value.get !== 'function') return value
+  try {
+    return value.get()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Flatten every field of a raw config row.
+ *
+ * @param {unknown} raw - the row's config.
+ * @returns {object} a plain object.
+ */
+export function plainConfig (raw) {
+  const unwrapped = plainConfigValue(raw)
+  if (unwrapped === null || typeof unwrapped !== 'object') return {}
+  const out = {}
+  for (const [key, value] of Object.entries(unwrapped)) out[key] = plainConfigValue(value)
+  return out
+}
+
+/**
+ * Parse the `sessions` column.
+ *
+ * Accepts either the JSON string the UI writes or an already-parsed object,
+ * because a hand-edited patch may hold either. A column that cannot be parsed is
+ * treated as empty: one broken character must not disable the whole plugin.
+ *
+ * @param {unknown} raw - the column value itself, not the config row.
+ * @returns {Record<string, object>} session id → short-key overrides.
+ */
+export function parseSessions (raw) {
+  const value = plainConfigValue(raw)
+  if (value === null || value === undefined || value === '') return {}
+  if (typeof value === 'object' && !Array.isArray(value)) return isRecordMap(value) ? value : {}
+  if (typeof value !== 'string') return {}
+  try {
+    const parsed = JSON.parse(value)
+    return isRecordMap(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function isRecordMap (value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  for (const entry of Object.values(value)) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false
+  }
+  return true
+}
+
+/**
+ * The entry for one conversation, or undefined.
+ *
+ * Takes the config *row* and reads its `sessions` column, because that is what
+ * every caller has. `parseSessions` takes the column itself.
+ */
+export function sessionChoice (raw, sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') return undefined
+  const entry = parseSessions(plainConfig(raw).sessions)[sessionId]
+  return entry === undefined ? undefined : entry
+}
+
+/**
+ * Whether dispatch is on for this conversation.
+ *
+ * The conversation's own entry wins over the shared default, field by field: an
+ * entry that pins only `dispatchOn` still inherits `dispatchMode`, which is what
+ * lets one switch be per-session without duplicating every other field.
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {string|undefined} sessionId - the conversation.
+ * @returns {boolean}
+ */
+export function dispatchOn (raw, sessionId) {
+  const own = sessionChoice(raw, sessionId)
+  if (own !== undefined && typeof own.dispatchOn === 'boolean') return own.dispatchOn
+  const base = plainConfig(raw).defaultDispatchOn
+  return base !== false
+}
+
+/**
+ * The dispatch stance (A or B) for this conversation.
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {string|undefined} sessionId - the conversation.
+ * @returns {'A'|'B'}
+ */
+export function dispatchModeFor (raw, sessionId) {
+  const own = sessionChoice(raw, sessionId)
+  if (own !== undefined && DISPATCH_MODES.includes(own.dispatchMode)) return own.dispatchMode
+  const base = plainConfig(raw).dispatchMode
+  return DISPATCH_MODES.includes(base) ? base : 'A'
+}
+
+/**
+ * Turn a conversation's entry into the config fields it overrides.
+ *
+ * The short keys are what the client half writes; this is the one place that
+ * maps them onto the field names the guards read.
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {string|undefined} sessionId - the conversation.
+ * @returns {object|undefined} an overrides object, or undefined when empty.
+ */
+export function configOverridesFor (raw, sessionId) {
+  const own = sessionChoice(raw, sessionId)
+  if (own === undefined) return undefined
+  const overrides = {}
+  if (typeof own.dispatchOn === 'boolean') overrides.dispatchOn = own.dispatchOn
+  if (DISPATCH_MODES.includes(own.dispatchMode)) overrides.dispatchMode = own.dispatchMode
+  return Object.keys(overrides).length === 0 ? undefined : overrides
+}
+
+const STRING_FIELDS = Object.freeze({
+  rosterPath: DEFAULT_ROSTER,
+  metricsPath: DEFAULT_METRICS,
+  rosterBackupDir: DEFAULT_BACKUP,
+  subagentModel: MODEL_FOLLOW,
+  subagentReasoning: MODEL_FOLLOW,
+})
+
+const BOOLEAN_FIELDS = Object.freeze({
+  enabled: true,
+  defaultDispatchOn: true,
+  subagentGoalMode: false,
+  meaningfulSubject: true,
+  litterNudges: true,
+  redispatchNudge: true,
+  resumeInterrupted: true,
+  autoPurgeCompleted: true,
+  showCompletedInPanel: false,
+  purgeArchive: true,
+})
+
+/**
+ * Read the reuse policy out of a row, tolerating the two-checkbox shape.
+ *
+ * A patch written by the 0.2.0 build has `reuseExisting` / `alwaysSpawnNew` and no
+ * `reusePolicy`. Reading it as `alwaysSpawnNew ? 'new' : 'reuse'` keeps that
+ * stored setting meaning what it meant, instead of silently resetting everyone
+ * who had chosen "always new" back to reuse. The old "try an existing one first"
+ * state has nowhere to land now, and reuse is what it meant in practice.
+ */
+export function reusePolicyOf (source) {
+  const value = source !== null && typeof source === 'object' ? source : {}
+  if (REUSE_POLICIES.includes(value.reusePolicy)) return value.reusePolicy
+  if (value.alwaysSpawnNew === true) return 'new'
+  return DEFAULTS.reusePolicy
+}
+
+/**
+ * The derived booleans the prompt and the ledger still speak in.
+ *
+ * No `preferExistingFirst`: that spelling existed for a per-conversation switch
+ * that wrote the same intent a second time, once as a long-term policy and once
+ * as a one-off override. One policy, one place.
+ */
+export function reuseFlags (policy) {
+  return {
+    reuseExisting: policy !== 'new',
+    alwaysSpawnNew: policy === 'new',
+  }
+}
+
+/**
+ * The effective config for one request.
+ *
+ * Runtime fallback as well as merge point: the Loader validates a patch against
+ * the exported `Config` when schemastery is available, and this function keeps
+ * the plugin working, with defaults, when that import fails.
+ *
+ * `alwaysSpawnNew` is forced over `reuseExisting` here rather than at every call
+ * site: the pair is mutually exclusive and "always new" wins, which is the rule
+ * the panel states in words.
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {object} [overrides] - per-session fields.
+ * @returns {object} the effective config.
+ */
+export function resolveConfig (raw, overrides) {
+  const source = plainConfig(raw)
+  const extra = overrides && typeof overrides === 'object' ? overrides : {}
+  const merged = { ...source, ...extra }
+
+  const resolved = {
+    enabled: merged.enabled !== false,
+    mode: merged.mode === 'warn' ? 'warn' : 'enforce',
+    dispatchMode: DISPATCH_MODES.includes(merged.dispatchMode) ? merged.dispatchMode : 'A',
+    maxBlockedPerTurn: Number.isFinite(merged.maxBlockedPerTurn) && merged.maxBlockedPerTurn >= 0
+      ? Math.floor(merged.maxBlockedPerTurn)
+      : DEFAULTS.maxBlockedPerTurn,
+    purgeNudgeLimit: Number.isFinite(merged.purgeNudgeLimit) && merged.purgeNudgeLimit >= 0
+      ? Math.floor(merged.purgeNudgeLimit)
+      : DEFAULTS.purgeNudgeLimit,
+    purgeTiming: PURGE_TIMINGS.includes(merged.purgeTiming) ? merged.purgeTiming : DEFAULTS.purgeTiming,
+  }
+  for (const [key, fallback] of Object.entries(STRING_FIELDS)) {
+    resolved[key] = typeof merged[key] === 'string' && merged[key] !== '' ? merged[key] : fallback
+  }
+  for (const [key, fallback] of Object.entries(BOOLEAN_FIELDS)) {
+    resolved[key] = typeof merged[key] === 'boolean' ? merged[key] : fallback
+  }
+  resolved.reusePolicy = reusePolicyOf(merged)
+  Object.assign(resolved, reuseFlags(resolved.reusePolicy))
+  return resolved
+}
+
+/**
+ * The route one subagent was given, if the user set one.
+ *
+ * Per-subagent overrides live in the same `sessions` column as the switches, so
+ * there is still exactly one config source. The host's `agentTeam` projection has
+ * no model field at all, which is why this has to be kept here.
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {string|undefined} sessionId - the conversation.
+ * @param {string|undefined} agentName - the subagent's name.
+ * @returns {{model: string, reasoning: string}|undefined}
+ */
+export function agentRouteFor (raw, sessionId, agentName) {
+  const own = sessionChoice(raw, sessionId)
+  if (own === undefined || typeof agentName !== 'string' || agentName === '') return undefined
+  const agents = own.agents
+  if (agents === null || typeof agents !== 'object' || Array.isArray(agents)) return undefined
+  const entry = agents[agentName]
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return undefined
+  const model = typeof entry.model === 'string' && entry.model !== '' ? entry.model : undefined
+  const reasoning = typeof entry.reasoning === 'string' && entry.reasoning !== '' ? entry.reasoning : undefined
+  if (model === undefined && reasoning === undefined) return undefined
+  return { model: model ?? MODEL_FOLLOW, reasoning: reasoning ?? MODEL_FOLLOW }
+}
+
+/**
+ * The config field names an overrides object uses, for the ledger.
+ *
+ * @param {object|undefined} overrides - per-session fields.
+ * @returns {string[]}
+ */
+export function overrideFields (overrides) {
+  return overrides && typeof overrides === 'object' ? Object.keys(overrides) : []
+}

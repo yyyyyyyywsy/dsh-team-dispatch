@@ -1,0 +1,2304 @@
+/**
+ * dsh-team-dispatch — client half: the dispatch chip, the settings page, and the
+ * subagent panel.
+ *
+ * One source of truth, three views of it. Every view reads and writes the same
+ * settings namespace through the `settings` remote, exactly the way the plugin's
+ * host half reads its config — so a click in the composer, a row in the settings
+ * page and the segmented control in the sidebar tab are all the *same* write, and
+ * the gate that decides whether a spawn is allowed sees the result on the next
+ * tool call. There is no second store; there is a cache of the last read and a
+ * `refresh()` that replaces it.
+ *
+ * What each surface is for:
+ *
+ * - `conversation.input.right` — a *list* slot, so the chip can never be shadowed
+ *   by another plugin (the single slots next to it render only their first
+ *   registrant). Left click is this conversation's switch; right click is the
+ *   five high-frequency preferences.
+ * - `settings.section` — the authoritative form, sixteen fields in three groups.
+ *   The panel is a mirror of the frequent ones; when the two disagree, this page
+ *   is what the host actually stores.
+ * - `conversation.view` — one tab in the strip beside Chat / Trajectory / Bill:
+ *   the switch, the stance, and one row per subagent. This is the ledger's only
+ *   home; an earlier attempt put it in the right sidebar and that was the wrong
+ *   seat for a per-conversation readout.
+ *
+ * Failure containment, because a UI half must never take the composer down: every
+ * remote call sits inside a try/catch behind a deadline, an unreadable
+ * configuration renders an explanatory chip rather than throwing, and a refused
+ * slot registration is logged instead of escaping `apply`.
+ */
+window.__ModuleLoader__.load({
+  id: 'dsh-team-dispatch',
+  factory: (require) => {
+    var module = { exports: {} }
+    var exports = module.exports
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+
+    const react = require('react')
+
+    /** Dictionary namespace owned by this client half. */
+    const NS = 'team-dispatch'
+    /** Composer slot: a list, so this entry sits beside fast-mode rather than over it. */
+    const SLOT = 'conversation.input.right'
+    /** The tab kind this plugin registers and opens. */
+    const STYLE_ID = 'dsh-team-dispatch/panel.css'
+    /**
+     * Entry ids this plugin may be mounted under. The patch id in
+     * `cordis.patch.yml` is `team-dispatch`; the package name is the fallback for
+     * an operator who renamed the entry.
+     */
+    const ENTRY_IDS = ['team-dispatch', 'dsh-team-dispatch']
+
+    /** Client services: slots, dictionaries, the settings remote, and sessions. */
+    const inject = ['slots', 'locale', 'remote', 'remote.settings', 'remote.session']
+
+    // ---------------------------------------------------------------- dictionaries
+
+    /**
+     * Dictionaries, written with **dotted top-level keys on purpose**.
+     *
+     * `dsh-client-locale` resolves a key by indexing the dictionary flat, so a
+     * nested object would never resolve `'chip.on'` and the chip would paint raw
+     * keys instead of words.
+     */
+    const zh = {
+      'nav': '智能体调度',
+      'chip.on': '本会话派发已开启',
+      'chip.off': '本会话派发已关闭',
+      'chip.busy': '正在写入设置…',
+      'chip.absent': '找不到本插件的配置分节',
+      'chip.error': '读取配置失败',
+      'chip.loading': '读取配置中…',
+      'chip.disabled': '插件总开关关闭',
+      'panel.title': '派发快捷设置',
+      'panel.reusePolicy': '子代理复用策略',
+      'panel.reusePolicyDesc': '长期策略，对所有会话生效',
+      'panel.policy.reuse': '优先复用已有的子代理',
+      'panel.policy.reuseDesc': '同一模块、同一片代码，交给碰过它的那个',
+      'panel.policy.new': '始终新派子代理',
+      'panel.policy.newDesc': '每次都开一个新的，上下文干净但不带前情',
+      'panel.mode': '派发模式',
+      'panel.modeDesc': 'A 全部派给团队；B 主代理也占一条任务',
+      'panel.modeA.desc': '主代理只做拆解、判定与汇总',
+      'panel.modeB.desc': '主代理自己也领一条，写在自己的手里',
+      'panel.purge': '自动清理已完成任务',
+      'panel.purgeDesc': '长期策略，收工后把完成的任务从板上删掉',
+      'panel.goal': '为子代理开启目标模式',
+      'panel.goalDesc': '长期策略，派发时要求子代理先定目标再动手',
+      'panel.subject': '要求子代理用有意义的名字',
+      'panel.subjectDesc': '长期策略，不要用 t1/t2 这类编号当名字',
+      'panel.resume': '子代理中断后先救它',
+      'panel.resumeDesc': '长期策略，出错中断先发消息让它继续，不开则由你接手',
+      'panel.detail': '进入详细设置',
+      'panel.on': '开',
+      'panel.off': '关',
+      'panel.follow': '与主对话一致',
+      'panel.saved': '已保存',
+      'panel.saveFailed': '保存失败',
+      'tab.title': '子代理',
+      'tab.refresh': '刷新',
+      'tab.modeA': 'A 全部派给团队',
+      'tab.modeB': 'B 主代理也占一条',
+      'tab.empty': '本会话还没有子代理。把任务派给团队后，这里会出现每个子代理一行。',
+      'view.label': '调度',
+      'view.title': '子代理台账',
+      'view.dispatchOn': '本会话派发：开',
+      'view.dispatchOff': '本会话派发：关',
+      'view.showDone': '显示已完成任务',
+      'view.redispatch': '连续派发',
+      'tab.loading': '读取中…',
+      'tab.route': '模型与推理强度',
+      'tab.routeHint': '只对这一条横条生效；写进台账的 requestedModel / requestedReasoning 是期望值。',
+      'col.index': '编号',
+      'col.task': '任务',
+      'col.subject': '主题',
+      'col.model': '模型',
+      'col.spend': '花费',
+      'col.duration': '耗时',
+      'col.cache': '缓存命中',
+      'col.turns': '轮数',
+      'col.steps': '步数',
+      'group.policy': '派发策略',
+      'group.runtime': '子代理运行',
+      'group.purge': '已完成任务清理',
+      'group.files': '文件与台账',
+      'field.mode': '工作模式',
+      'field.mode.desc': 'enforce 拒绝不合规的派发；warn 只记账不拒绝。要彻底停用请用插件列表里的开关。',
+      'field.defaultDispatchOn': '新会话默认开启派发',
+      'field.defaultDispatchOn.desc': '没有自己开关记录的会话沿用这个值。',
+      'field.dispatchMode': '派发模式',
+      'field.dispatchMode.desc': 'A 全部派给团队、主代理只做拆解与汇总；B 主代理也占一条任务。',
+      'field.reusePolicy': '子代理复用策略',
+      'field.reusePolicy.desc': '复用已有的子代理，还是每次都新开一个。',
+      'field.reusePolicy.reuse': '优先复用已有的子代理',
+      'field.reusePolicy.new': '始终新派子代理',
+      'field.subagentModel': '子代理默认模型',
+      'field.subagentModel.desc': '选项来自 DSH 的模型注册表；选了就写进 prompt 与台账。',
+      'field.subagentReasoning': '子代理默认推理强度',
+      'field.subagentReasoning.desc': '随所选模型变；跟随主对话时不指定。',
+      'field.modelLoading': '正在读取模型注册表…',
+      'field.modelUnavailable': '读不到模型注册表：',
+      'field.subagentGoalMode': '为子代理开启目标模式',
+      'field.subagentGoalMode.desc': '派发时要求子代理先 create_goal 再动手。',
+      'field.meaningfulSubject': '要求子代理用有意义的名字',
+      'field.meaningfulSubject.desc': '派活时给它起个能看出在做什么的名字，别用 t1/t2 编号。',
+      'field.resumeInterrupted': '子代理中断后先救它',
+      'field.resumeInterrupted.desc': '出错或卡住时先 send_message 让它接着做；关掉则由主对话接手剩余工作。',
+      'field.maxBlockedPerTurn': '每轮拦截上限',
+      'field.maxBlockedPerTurn.desc': '超过就放行并记账，防止把任务锁死。只在 enforce 下生效。',
+      'field.litterNudges': '烂尾催收提醒',
+      'field.litterNudges.desc': '任务板上有未关闭的任务时提醒收口。',
+      'field.redispatchNudge': '连续派发',
+      'field.redispatchNudge.desc': '拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理。',
+      'field.autoPurgeCompleted': '自动清理已完成任务',
+      'field.autoPurgeCompleted.desc': '开：收工后提醒模型把完成的任务从板上删掉；关：一直保留。',
+      'field.purgeTiming': '清理时机',
+      'field.purgeTiming.desc': '越早清越干净，越晚提醒越不打断当前这一步。',
+      'field.purgeTiming.next-turn': '下一轮',
+      'field.purgeTiming.immediate': '立即',
+      'field.purgeTiming.off': '不提醒',
+      'field.purgeNudgeLimit': '催删次数上限',
+      'field.purgeNudgeLimit.desc': '同一批任务催这么多次还不删就放弃，省得刷屏。',
+      'field.showCompletedInPanel': '面板里显示已完成任务',
+      'field.showCompletedInPanel.desc': '开：已完成的行置灰留在列表底部；关：直接不显示。',
+      'field.purgeArchive': '删除前留档',
+      'field.purgeArchive.desc': '把任务完整字段写进台账再删，事后还能查。',
+      'field.rosterPath': '花名册路径',
+      'field.rosterPath.desc': '跨会话代理台账，team_roster 读写它。',
+      'field.metricsPath': '调度台账路径',
+      'field.metricsPath.desc': 'JSONL，一行一个事件，可 grep。',
+      'field.rosterBackupDir': '花名册备份目录',
+      'field.rosterBackupDir.desc': '每次 append 前把原文件复制到这里。',
+      'group.session': '本会话',
+      'save.persistFailed': '保存失败：写进去的值没有回读一致',
+      'save.notLoaded': '配置还没加载完',
+      'save.readonly': '当前不可写',
+      'err.noNamespace': '找不到本插件的配置分节（settings.describe 里没有 team-dispatch）',
+    }
+    const en = {
+      'nav': 'Agent dispatch',
+      'chip.on': 'Dispatch is on for this conversation',
+      'chip.off': 'Dispatch is off for this conversation',
+      'chip.busy': 'Saving settings…',
+      'chip.absent': 'This plugin has no settings section',
+      'chip.error': 'Could not read the configuration',
+      'chip.loading': 'Reading the configuration…',
+      'chip.disabled': 'The plugin is switched off',
+      'panel.title': 'Dispatch shortcuts',
+      'panel.reusePolicy': 'Subagent reuse policy',
+      'panel.reusePolicyDesc': 'Long-term policy, every conversation',
+      'panel.policy.reuse': 'Reuse an existing subagent',
+      'panel.policy.reuseDesc': 'Same module, same files: hand it to whoever already touched them',
+      'panel.policy.new': 'Always spawn a new subagent',
+      'panel.policy.newDesc': 'A fresh context every time: clean, but with no shared history',
+      'panel.mode': 'Dispatch stance',
+      'panel.modeDesc': 'A sends everything out; B keeps one task with the lead',
+      'panel.modeA.desc': 'The lead only splits, judges and summarises',
+      'panel.modeB.desc': 'The lead takes one task itself, so it writes code too',
+      'panel.purge': 'Purge completed tasks',
+      'panel.purgeDesc': 'Long-term policy; drop finished tasks off the board after reporting',
+      'panel.goal': 'Goal mode for subagents',
+      'panel.goalDesc': 'Long-term policy; ask the child to set a goal first',
+      'panel.subject': 'Name subagents for their work',
+      'panel.subjectDesc': 'Long-term policy; no t1/t2 style labels',
+      'panel.resume': 'Rescue a stopped subagent',
+      'panel.resumeDesc': 'Long-term policy; message it to carry on, or take the work back yourself',
+      'panel.detail': 'Open the full settings',
+      'panel.on': 'on',
+      'panel.off': 'off',
+      'panel.follow': 'Same as the conversation',
+      'panel.saved': 'Saved',
+      'panel.saveFailed': 'Save failed',
+      'tab.title': 'Subagents',
+      'tab.refresh': 'Refresh',
+      'tab.modeA': 'A — all to the team',
+      'tab.modeB': 'B — the lead keeps a task',
+      'tab.empty': 'No subagents in this conversation yet. Dispatch work to the team and one row per subagent appears here.',
+      'view.label': 'Dispatch',
+      'view.title': 'Subagent ledger',
+      'view.dispatchOn': 'Dispatch here: on',
+      'view.dispatchOff': 'Dispatch here: off',
+      'view.showDone': 'Show completed',
+      'view.redispatch': 'Keep dispatching',
+      'tab.loading': 'Loading…',
+      'tab.route': 'Model and effort',
+      'tab.routeHint': 'Applies to this row only; requestedModel / requestedReasoning in the ledger are expectations.',
+      'col.index': '#',
+      'col.task': 'Task',
+      'col.subject': 'Subject',
+      'col.model': 'Model',
+      'col.spend': 'Spend',
+      'col.duration': 'Elapsed',
+      'col.cache': 'Cache',
+      'col.turns': 'Turns',
+      'col.steps': 'Steps',
+      'group.policy': 'Dispatch policy',
+      'group.runtime': 'Subagent runtime',
+      'group.purge': 'Completed task cleanup',
+      'group.files': 'Files and ledger',
+      'field.mode': 'Mode',
+      'field.mode.desc': 'enforce refuses, warn only records. To stop the plugin use the plugin list switch.',
+      'field.defaultDispatchOn': 'Dispatch on for a new conversation',
+      'field.defaultDispatchOn.desc': 'Used by conversations with no choice of their own.',
+      'field.dispatchMode': 'Dispatch stance',
+      'field.dispatchMode.desc': 'A sends everything out; B keeps one task with the lead.',
+      'field.reusePolicy': 'Subagent reuse policy',
+      'field.reusePolicy.desc': 'Reuse an existing subagent, or always start a new one.',
+      'field.reusePolicy.reuse': 'Reuse an existing subagent',
+      'field.reusePolicy.new': 'Always spawn a new subagent',
+      'field.subagentModel': 'Default subagent model',
+      'field.subagentModel.desc': 'Options come from the DSH model registry; a value is recorded as an expectation.',
+      'field.subagentReasoning': 'Default subagent reasoning effort',
+      'field.subagentReasoning.desc': 'Follows the chosen model; following the conversation leaves it unset.',
+      'field.modelLoading': 'Reading the model registry…',
+      'field.modelUnavailable': 'Model registry unavailable: ',
+      'field.subagentGoalMode': 'Goal mode for subagents',
+      'field.subagentGoalMode.desc': 'Ask the child to create a goal before working.',
+      'field.meaningfulSubject': 'Require meaningful subagent names',
+      'field.meaningfulSubject.desc': 'Ask for a name that says what the work is, not t1/t2.',
+      'field.resumeInterrupted': 'Rescue a stopped subagent',
+      'field.resumeInterrupted.desc': 'Message it to carry on when it errors out; off means the lead takes the work back.',
+      'field.maxBlockedPerTurn': 'Deny ceiling per turn',
+      'field.maxBlockedPerTurn.desc': 'Past it the gate allows and records, so nothing deadlocks. Only under enforce.',
+      'field.litterNudges': 'Open-task reminder',
+      'field.litterNudges.desc': 'Remind the lead to close what is still open.',
+      'field.redispatchNudge': 'Keep dispatching',
+      'field.redispatchNudge.desc': 'After a teammate reports back, or after the user asks for something new, keep sending work out instead of stopping.',
+      'field.autoPurgeCompleted': 'Purge completed tasks',
+      'field.autoPurgeCompleted.desc': 'On: remind the model to delete finished tasks. Off: keep them.',
+      'field.purgeTiming': 'Purge timing',
+      'field.purgeTiming.desc': 'The earlier it is cleared the cleaner the board; the later it is, the less it interrupts.',
+      'field.purgeTiming.next-turn': 'Next turn',
+      'field.purgeTiming.immediate': 'Immediately',
+      'field.purgeTiming.off': 'Never',
+      'field.purgeNudgeLimit': 'Purge reminder ceiling',
+      'field.purgeNudgeLimit.desc': 'Give up on a batch after this many reminders.',
+      'field.showCompletedInPanel': 'Show completed rows',
+      'field.showCompletedInPanel.desc': 'On: greyed out at the bottom. Off: not shown at all.',
+      'field.purgeArchive': 'Archive before deleting',
+      'field.purgeArchive.desc': 'Write the whole task into the ledger before it goes.',
+      'field.rosterPath': 'Roster path',
+      'field.rosterPath.desc': 'The cross-session agent roster team_roster reads and writes.',
+      'field.metricsPath': 'Ledger path',
+      'field.metricsPath.desc': 'JSONL, one event per line, greppable.',
+      'field.rosterBackupDir': 'Roster backup directory',
+      'field.rosterBackupDir.desc': 'The original file is copied here before every append.',
+      'group.session': 'This conversation',
+      'save.persistFailed': 'Save failed: the value did not read back',
+      'save.notLoaded': 'The configuration has not loaded',
+      'save.readonly': 'Not writable right now',
+      'err.noNamespace': 'No team-dispatch section in settings.describe',
+    }
+
+    // ------------------------------------------------------------------- helpers
+
+    /**
+     * Strip the remote envelope.
+     *
+     * The bridge answers `{ ok, value }`, so reading the payload directly yields
+     * `undefined` and every downstream check sees an absent namespace — which is
+     * how a working plugin renders as a dead control.
+     */
+    function unwrap (response) {
+      if (response === null || typeof response !== 'object' || typeof response.ok !== 'boolean') return response
+      if (!response.ok) {
+        const error = response.error
+        const message = error !== null && typeof error === 'object' && typeof error.message === 'string'
+          ? error.message
+          : 'settings request was refused'
+        throw new Error(message)
+      }
+      return response.value
+    }
+
+    /** Bound a remote call so a pending bridge shows an error instead of hanging. */
+    function withTimeout (promise, ms, label) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms)
+        Promise.resolve(promise).then(
+          (value) => { clearTimeout(timer); resolve(value) },
+          (error) => { clearTimeout(timer); reject(error) },
+        )
+      })
+    }
+
+    function describeError (error) {
+      if (error === null || error === undefined) return ''
+      if (typeof error === 'string') return error
+      if (typeof error.message === 'string' && error.message !== '') return error.message
+      return String(error)
+    }
+
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    /** Whether a namespace view is this plugin's, judged by schema before value. */
+    function looksLikeThisPlugin (view) {
+      if (view === null || typeof view !== 'object') return false
+      const value = view.value !== null && typeof view.value === 'object' ? view.value : {}
+      if (typeof value.enabled === 'boolean' || typeof value.dispatchMode === 'string') return true
+      const schema = view.schema
+      const fields = schema !== null && typeof schema === 'object' ? (schema.dict ?? schema.properties) : undefined
+      if (fields !== null && typeof fields === 'object' && 'enabled' in fields && 'dispatchMode' in fields) return true
+      return false
+    }
+
+    function pickNamespace (namespaces) {
+      if (!Array.isArray(namespaces)) return undefined
+      for (const id of ENTRY_IDS) {
+        const exact = namespaces.find((view) => view && view.ns === id)
+        if (exact !== undefined) return exact
+      }
+      return namespaces.find(looksLikeThisPlugin)
+    }
+
+    // ------------------------------------------------------------- presentation
+
+    // The view maths lives in `src/ui.js` so it is testable without React; this
+    // half re-implements nothing. A drift between the two is a row whose header
+    // and cells disagree about which columns exist.
+
+    // Nine columns, in the order the row draws them. `model` is new: a spend
+    // column makes you ask which model the money went to, and answering that in a
+    // detail drawer instead of the row hides the one number the ledger exists for.
+    const COLUMNS = ['index', 'task', 'subject', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
+    const COLUMN_FRACTIONS = [5, 19, 14, 24, 10, 10, 7, 6, 5]
+    const NARROW = 640
+    const ROW_PADDING = 32
+    const COLUMN_GAP = 16
+    // Floors, not just proportions: a 5% track is 24px at 640 and "缓存命中"
+    // needs 44px, so each column reserves what its own header needs and only the
+    // surplus is split by COLUMN_FRACTIONS.
+    const COLUMN_MIN_PX = {
+      index: 26, task: 60, subject: 54, model: 118,
+      spend: 50, duration: 44, cache: 50, turns: 30, steps: 30,
+    }
+    // No `off`: that is what the plugin's own switch means, and it lives in the
+    // plugin list. A second off in the form is how one of them says on while the
+    // other says off.
+    const MODES = ['enforce', 'warn']
+    const PURGE_TIMINGS = ['next-turn', 'immediate', 'off']
+    // Same path the host route registers. Kept as a literal here rather than
+    // imported, because the client bundle cannot reach the server entry.
+    const ROSTER_ROUTE_URL = '/api/team-dispatch/roster'
+
+    function visibleColumns (width) {
+      const w = Number.isFinite(width) ? width : NARROW
+      const kept = new Set(COLUMNS)
+      if (w < NARROW) kept.delete('steps')
+      if (w < NARROW - 40) kept.delete('turns')
+      if (w < NARROW - 80) kept.delete('cache')
+      if (w < NARROW - 120) kept.delete('model')
+      if (w < NARROW - 160) kept.delete('duration')
+      return COLUMNS.filter((column) => kept.has(column))
+    }
+
+    function columnWidths (width) {
+      const w = Number.isFinite(width) && width > 0 ? width : 720
+      const visible = visibleColumns(w)
+      const content = Math.max(0, w - ROW_PADDING - COLUMN_GAP * Math.max(0, visible.length - 1))
+      const floors = visible.reduce((sum, column) => sum + COLUMN_MIN_PX[column], 0)
+      const total = visible.reduce((sum, column) => sum + COLUMN_FRACTIONS[COLUMNS.indexOf(column)], 0)
+      if (content <= floors) {
+        return visible.map((column) => ({
+          column,
+          px: Math.max(0, Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * content)),
+        }))
+      }
+      const surplus = content - floors
+      return visible.map((column) => ({
+        column,
+        px: COLUMN_MIN_PX[column] + Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * surplus),
+      }))
+    }
+
+    function gridTemplate (width) {
+      // Pixels, not percentages: `gap` is taken out of the container after the
+      // percentage tracks are resolved, so nine tracks summing to 100% plus eight
+      // 16px gaps is a row wider than the pane and the right-hand columns clip.
+      return columnWidths(width).map((entry) => `${entry.px}px`).join(' ')
+    }
+
+    function formatTokens (value) {
+      if (!Number.isFinite(value) || value < 0) return '—'
+      if (value < 1000) return String(Math.round(value))
+      if (value < 1e6) return `${(value / 1000).toFixed(value < 1e4 ? 1 : 0)}k`
+      return `${(value / 1e6).toFixed(1)}M`
+    }
+
+    function formatDuration (ms) {
+      if (!Number.isFinite(ms) || ms < 0) return '—'
+      if (ms < 1000) return `${Math.round(ms)}ms`
+      if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`
+      const total = Math.floor(ms / 1000)
+      return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, '0')}s`
+    }
+
+    function formatSpend (usd) {
+      if (!Number.isFinite(usd) || usd < 0) return '—'
+      if (usd === 0) return '$0'
+      if (usd < 0.01) return `$${usd.toFixed(4)}`
+      if (usd < 1) return `$${usd.toFixed(3)}`
+      return `$${usd.toFixed(2)}`
+    }
+
+    /**
+     * USD per token for the shipping route. An estimate: the client has no pricing
+     * service, and the ledger keeps the exact counters either way.
+     */
+    /**
+     * How often a running row's clock is repainted.
+     *
+     * The duration is computed from the projection's `active.since`, not from a
+     * counter, so repainting is all it takes to make the number advance. It used
+     * to advance only when the session projection store happened to publish
+     * something, which is why the clock jumped in fits instead of ticking.
+     */
+    const TICK_MS = 1000
+
+    const PRICES = Object.freeze({
+      input: 0.27 / 1e6,
+      output: 1.1 / 1e6,
+      cacheRead: 0.07 / 1e6,
+      cacheWrite: 0.27 / 1e6,
+    })
+
+    function elapsedMs (timing, running, now) {
+      if (timing === null || typeof timing !== 'object') return Number.NaN
+      const settled = Number.isFinite(timing.settledMs) ? timing.settledMs : 0
+      const active = timing.active
+      if (active === null || typeof active !== 'object') return settled
+      const through = running ? now : active.through
+      return settled + Math.max(0, (Number.isFinite(through) ? through : now) - active.since)
+    }
+
+    /**
+     * The four billed buckets out of a `tokenUsage` projection.
+     *
+     * The host publishes them flat on the projection (`values.tokenUsage.outputTokens`),
+     * which is what every other reader on the client does — fast-mode reads
+     * `tokenUsage.outputTokens` and the bill view reads `cacheReadTokens` the same
+     * way. The nested `totals` shape is kept as a fallback only because a
+     * projection written by an older host carried it; reading `totals` first is
+     * what made spend and cache hit render as em dashes while duration and model,
+     * which come from other projections, still worked.
+     */
+    function usageBuckets (usage) {
+      if (usage === null || typeof usage !== 'object') return undefined
+      const flat = usage
+      const nested = usage.totals !== null && typeof usage.totals === 'object' ? usage.totals : undefined
+      const pick = (key) => {
+        if (Number.isFinite(flat[key])) return flat[key]
+        if (nested !== undefined && Number.isFinite(nested[key])) return nested[key]
+        return undefined
+      }
+      const buckets = {
+        uncachedInputTokens: pick('uncachedInputTokens'),
+        outputTokens: pick('outputTokens'),
+        cacheReadTokens: pick('cacheReadTokens'),
+        cacheWriteTokens: pick('cacheWriteTokens'),
+      }
+      // The host's own TokenUsage carries `inputTokens` (everything sent, cached
+      // or not); `uncachedInputTokens` is what dsh-bill subtracts out of it and
+      // publishes. Depending on the host build only one of the two exists, so
+      // derive the missing one rather than pricing the whole prompt at full rate.
+      if (buckets.uncachedInputTokens === undefined) {
+        const total = pick('inputTokens')
+        if (Number.isFinite(total)) {
+          const cached = (Number.isFinite(buckets.cacheReadTokens) ? buckets.cacheReadTokens : 0)
+            + (Number.isFinite(buckets.cacheWriteTokens) ? buckets.cacheWriteTokens : 0)
+          buckets.uncachedInputTokens = Math.max(0, total - cached)
+        }
+      }
+      for (const value of Object.values(buckets)) {
+        if (value !== undefined) return buckets
+      }
+      return undefined
+    }
+
+    function spendOf (usage) {
+      const buckets = usageBuckets(usage)
+      if (buckets === undefined) return Number.NaN
+      const at = (key) => (Number.isFinite(buckets[key]) ? buckets[key] : 0)
+      return at('uncachedInputTokens') * PRICES.input
+        + at('outputTokens') * PRICES.output
+        + at('cacheReadTokens') * PRICES.cacheRead
+        + at('cacheWriteTokens') * PRICES.cacheWrite
+    }
+
+    function cacheHitOf (usage) {
+      const buckets = usageBuckets(usage)
+      if (buckets === undefined) return '—'
+      const read = buckets.cacheReadTokens ?? 0
+      const fresh = buckets.uncachedInputTokens ?? 0
+      const write = buckets.cacheWriteTokens ?? 0
+      const total = read + fresh + write
+      if (total <= 0) return '—'
+      return `${Math.round((read / total) * 100)}%`
+    }
+
+    function textOrDash (value) {
+      return typeof value === 'string' && value.trim() !== '' ? value.trim() : '—'
+    }
+
+    /**
+     * Turns and steps come from `sessionStats`, not from `tokenUsage`.
+     *
+     * They are two separate projections: the host's own footer reads steps off
+     * `sessionStats.steps`, and `dsh-context` folds the same key into
+     * `{turns, steps}`. `usage.last` was this plugin's guess and the host never
+     * published it, which is why both columns stayed em dashes.
+     */
+    function countOf (stats, key, usage) {
+      if (stats !== null && typeof stats === 'object' && Number.isFinite(stats[key])) return stats[key]
+      if (usage && usage.last && Number.isFinite(usage.last[key === 'turns' ? 'turn' : 'step'])) {
+        return usage.last[key === 'turns' ? 'turn' : 'step']
+      }
+      return Number.NaN
+    }
+
+    function rowCells ({ index, task, subject, model, usage, stats, timing, running, now }) {
+      const turns = countOf(stats, 'turns', usage)
+      const steps = countOf(stats, 'steps', usage)
+      return {
+        index: String(Number.isFinite(index) ? index : ''),
+        task: textOrDash(task),
+        subject: textOrDash(subject),
+        model: textOrDash(model),
+        spend: formatSpend(spendOf(usage)),
+        duration: formatDuration(elapsedMs(timing, running === true, Number.isFinite(now) ? now : Date.now())),
+        cache: cacheHitOf(usage),
+        turns: Number.isFinite(turns) ? String(turns) : '—',
+        steps: Number.isFinite(steps) ? String(steps) : '—',
+      }
+    }
+
+    // ------------------------------------------------------------ the sessions column
+
+    function sanitiseChoices (map, limit = 200) {
+      const out = {}
+      if (map === null || typeof map !== 'object') return out
+      for (const [sessionId, entry] of Object.entries(map)) {
+        if (typeof sessionId !== 'string' || sessionId === '') continue
+        if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+        const clean = {}
+        if (typeof entry.dispatchOn === 'boolean') clean.dispatchOn = entry.dispatchOn
+        if (entry.dispatchMode === 'A' || entry.dispatchMode === 'B') clean.dispatchMode = entry.dispatchMode
+        if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
+          const agents = {}
+          for (const [name, route] of Object.entries(entry.agents)) {
+            if (typeof name !== 'string' || name === '') continue
+            if (route === null || typeof route !== 'object' || Array.isArray(route)) continue
+            const kept = {}
+            if (typeof route.model === 'string' && route.model !== '') kept.model = route.model
+            if (typeof route.reasoning === 'string' && route.reasoning !== '') kept.reasoning = route.reasoning
+            if (Object.keys(kept).length > 0) agents[name] = kept
+          }
+          if (Object.keys(agents).length > 0) clean.agents = agents
+        }
+        if (Number.isFinite(entry.ts)) clean.ts = Number(entry.ts)
+        if (Object.keys(clean).length === 0) continue
+        out[sessionId] = clean
+      }
+      const ids = Object.keys(out)
+      if (ids.length > limit) {
+        ids
+          .sort((a, b) => (Number(out[a] && out[a].ts) || 0) - (Number(out[b] && out[b].ts) || 0))
+          .slice(0, ids.length - limit)
+          .forEach((id) => { delete out[id] })
+      }
+      return out
+    }
+
+    function parseChoices (raw) {
+      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) return sanitiseChoices(raw)
+      if (typeof raw !== 'string' || raw.trim() === '') return {}
+      try {
+        const parsed = JSON.parse(raw)
+        return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? sanitiseChoices(parsed) : {}
+      } catch {
+        return {}
+      }
+    }
+
+    const encodeChoices = (map) => JSON.stringify(sanitiseChoices(map))
+
+    function ownChoice (map, sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      const entry = map && typeof map === 'object' ? map[sessionId] : undefined
+      return entry === undefined || entry === null || typeof entry !== 'object' ? undefined : entry
+    }
+
+    function withOwn (map, sessionId, patch) {
+      const source = map && typeof map === 'object' ? map : {}
+      const out = {}
+      for (const [key, value] of Object.entries(source)) {
+        out[key] = value && typeof value === 'object' ? { ...value } : value
+      }
+      if (typeof sessionId !== 'string' || sessionId === '') return out
+      const current = out[sessionId] && typeof out[sessionId] === 'object' ? out[sessionId] : {}
+      const next = { ...current }
+      for (const [key, value] of Object.entries(patch && typeof patch === 'object' ? patch : {})) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      next.ts = Date.now()
+      out[sessionId] = next
+      return out
+    }
+
+    function dispatchOnOf (map, sessionId, sharedDefault) {
+      const own = ownChoice(map, sessionId)
+      if (own !== undefined && typeof own.dispatchOn === 'boolean') return own.dispatchOn
+      return sharedDefault !== false
+    }
+
+    function dispatchModeOf (map, sessionId, sharedDefault) {
+      const own = ownChoice(map, sessionId)
+      if (own !== undefined && (own.dispatchMode === 'A' || own.dispatchMode === 'B')) return own.dispatchMode
+      return sharedDefault === 'B' ? 'B' : 'A'
+    }
+
+    /**
+     * The reuse policy in force. One radio group instead of two checkboxes: two
+     * mutually exclusive boxes cannot express "decide when the task arrives", and
+     * the old build papered over that with a conflict warning. The old boolean
+     * spellings still resolve so an older stored patch keeps its meaning.
+     */
+    function reusePolicyOf (value) {
+      const source = value && typeof value === 'object' ? value : {}
+      if (source.reusePolicy === 'new' || source.reusePolicy === 'reuse') return source.reusePolicy
+      if (source.alwaysSpawnNew === true) return 'new'
+      return 'reuse'
+    }
+
+    /** Flatten the host's model catalog into select options. */
+    function modelChoices (catalog) {
+      const groups = catalog && Array.isArray(catalog.groups) ? catalog.groups : []
+      const out = []
+      for (const group of groups) {
+        if (group === null || typeof group !== 'object') continue
+        const provider = typeof group.id === 'string' ? group.id : ''
+        const models = Array.isArray(group.models) ? group.models : []
+        for (const model of models) {
+          if (model === null || typeof model !== 'object') continue
+          const id = typeof model.id === 'string' ? model.id : ''
+          if (id === '') continue
+          const name = typeof model.name === 'string' && model.name !== '' ? model.name : id
+          const efforts = model.reasoning && Array.isArray(model.reasoning.efforts)
+            ? model.reasoning.efforts
+              .filter((effort) => effort && typeof effort.id === 'string' && effort.id !== '')
+              .map((effort) => ({ id: effort.id, name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id }))
+            : []
+          const defaultEffort = model.reasoning && typeof model.reasoning.defaultEffort === 'string'
+            ? model.reasoning.defaultEffort
+            : undefined
+          out.push({
+            value: JSON.stringify([provider, id]),
+            provider,
+            model: id,
+            label: provider === '' ? name : `${name} · ${provider}`,
+            efforts,
+            ...defaultEffort === undefined ? {} : { defaultEffort },
+          })
+        }
+      }
+      return out
+    }
+
+    function effortChoices (catalog, value) {
+      const route = parseRoute(value) ?? defaultRoute(catalog)
+      if (route === undefined) return []
+      const key = JSON.stringify([route.provider, route.model])
+      const found = modelChoices(catalog).find((choice) => choice.value === key)
+      return found === undefined ? [] : found.efforts
+    }
+
+    /** The model a "follow" route lands on, so effort can follow it too. */
+    function defaultRoute (catalog) {
+      const fallback = catalog !== null && typeof catalog === 'object' ? catalog.default : undefined
+      if (fallback === null || typeof fallback !== 'object') return undefined
+      if (typeof fallback.provider !== 'string' || typeof fallback.model !== 'string') return undefined
+      return { provider: fallback.provider, model: fallback.model }
+    }
+
+    /** Split a stored route value into provider and model; undefined means "follow". */
+    function parseRoute (value) {
+      if (typeof value !== 'string' || value === '' || value === 'same') return undefined
+      try {
+        const parsed = JSON.parse(value)
+        if (!Array.isArray(parsed) || parsed.length !== 2) return undefined
+        if (typeof parsed[0] !== 'string' || typeof parsed[1] !== 'string') return undefined
+        return { provider: parsed[0], model: parsed[1] }
+      } catch {
+        return undefined
+      }
+    }
+
+    function routeLabel (value, catalog) {
+      const parsed = parseRoute(value)
+      if (parsed === undefined) return '与主对话一致'
+      if (catalog !== undefined) {
+        const found = modelChoices(catalog).find((choice) => choice.value === value)
+        if (found !== undefined) return found.label
+      }
+      return parsed.model
+    }
+
+    // --------------------------------------------------------------------- icons
+
+    /**
+     * The dispatch mark: one root node fanning out into three children.
+     *
+     * The two grids are drawn separately rather than scaled, because a 24-unit
+     * shape rendered at 16px puts every node off the pixel grid. Spokes stop short
+     * of each child's edge — the spec's own path data ends exactly on it, which at
+     * 16px leaves no gap and reads as a blob.
+     */
+    const ICON_24 = {
+      viewBox: '0 0 24 24',
+      strokeWidth: 1.5,
+      nodes: [[5, 12, 1.75], [19.5, 5.5, 1.5], [19.5, 12, 1.5], [19.5, 18.5, 1.5]],
+      path: 'M7.5 12H10.5M10.5 5.5V18.5M10.5 5.5H17M10.5 12H17M10.5 18.5H17',
+    }
+    const ICON_16 = {
+      viewBox: '0 0 16 16',
+      strokeWidth: 1.5,
+      nodes: [[3.5, 8, 1.5], [12.5, 3.5, 1.5], [12.5, 8, 1.5], [12.5, 12.5, 1.5]],
+      path: 'M5.75 8H8M8 3.5V12.5M8 3.5H9.75M8 8H9.75M8 12.5H9.75',
+    }
+
+    /**
+     * The icon, in one of four states.
+     *
+     * `on` is the active state (accent colour, full opacity), `off` the default,
+     * `hover` the pointer state, `disabled` the unavailable one. Colour comes from
+     * `currentColor` and the CSS variables, so the icon follows the theme instead
+     * of hard-coding a palette.
+     */
+    function DispatchIcon (props) {
+      const size = Number.isFinite(props.size) ? props.size : 16
+      const grid = size <= 16 ? ICON_16 : ICON_24
+      return react.createElement(
+        'svg',
+        {
+          viewBox: grid.viewBox,
+          width: size,
+          height: size,
+          fill: 'none',
+          'aria-hidden': 'true',
+          focusable: 'false',
+          className: 'td-icon',
+          'data-state': props.state ?? 'off',
+        },
+        react.createElement('path', {
+          d: grid.path,
+          stroke: 'currentColor',
+          strokeWidth: grid.strokeWidth,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+        ...grid.nodes.map((node, index) => react.createElement('circle', {
+          key: index,
+          cx: node[0],
+          cy: node[1],
+          r: node[2],
+          fill: 'currentColor',
+          stroke: 'none',
+        })),
+      )
+    }
+
+    // --------------------------------------------------------------------- state
+
+    /**
+     * The single cache every view reads.
+     *
+     * Not a second source of truth: `refresh()` replaces it wholesale from
+     * `settings.describe()`, and every write goes through `settings.update` first.
+     * `patch` is the panel's own per-conversation entry, applied on read so a row
+     * paints immediately and is corrected by the next refresh.
+     */
+    const store = {
+      phase: 'loading',
+      error: '',
+      ns: undefined,
+      revision: undefined,
+      value: {},
+      sessions: {},
+      busy: false,
+      writeError: '',
+      sessionId: undefined,
+      panelOpen: false,
+      tabOpen: false,
+      routeFor: undefined,
+      catalog: undefined,
+      catalogLoading: false,
+      catalogError: '',
+      roster: undefined,
+      rosterError: '',
+      now: Date.now(),
+      listeners: new Set(),
+    }
+
+    function emit () {
+      for (const listener of [...store.listeners]) {
+        try {
+          listener()
+        } catch {
+          // A broken subscriber must not break the others.
+        }
+      }
+    }
+
+    function subscribe (listener) {
+      store.listeners.add(listener)
+      return () => store.listeners.delete(listener)
+    }
+
+    // ------------------------------------------------------------------ registry
+
+    /**
+     * Which surfaces are currently registered.
+     *
+     * The plugin's master switch has to remove all three at once, and a slot
+     * entry cannot be hidden by rendering `null` — the settings nav builds its
+     * rows from the slot ledger, so a null entry would leave an empty nav row.
+     * Registration is therefore conditional, and this is the handle that makes it
+     * so.
+     */
+    const registry = { registered: false, disposers: [] }
+
+    function disposeAll () {
+      for (const dispose of registry.disposers.splice(0)) {
+        try {
+          if (typeof dispose === 'function') dispose()
+        } catch {
+          // Disposal of one surface must not strand the others.
+        }
+      }
+      registry.registered = false
+    }
+
+    // ------------------------------------------------------------------- refresh
+
+    /**
+     * Read the host's model catalog once.
+     *
+     * The dropdowns offer what the user can actually choose, which is the host's
+     * answer, not a list this plugin could keep in sync. Failure is not fatal: the
+     * selects fall back to showing the stored value with a "same" option, and the
+     * next refresh tries again.
+     */
+    /**
+     * Fetch the host's model registry, once.
+     *
+     * `remote.session` is its own injected service — it does not arrive with
+     * plain `remote` — so an incomplete inject list used to leave `session`
+     * undefined here and the failure was swallowed into the log. The dropdown
+     * then showed only "follow the main conversation", which looks exactly like
+     * a host that has one model. Whatever goes wrong is kept in `catalogError`
+     * so the dropdown can say so instead of silently rendering short.
+     */
+    /**
+     * The roster, fetched over the plugin's own read-only route.
+     *
+     * The host freezes a subagent's `label` at creation and offers no rename, so
+     * a reused agent keeps showing the job it was made for. The roster's "干过什么"
+     * column is the only field that moves, which makes it the only honest answer
+     * to "what is this one doing now". A failure leaves the cache undefined and
+     * the table falls back to the frozen label — never to a blank column.
+     */
+    async function loadRoster () {
+      if (typeof fetch !== 'function') return
+      try {
+        const response = await withTimeout(fetch(ROSTER_ROUTE_URL, { credentials: 'same-origin' }), 6000, 'roster')
+        if (response === null || typeof response !== 'object' || response.ok !== true) {
+          store.rosterError = 'http'
+          return
+        }
+        const body = await response.json()
+        const records = body && Array.isArray(body.records) ? body.records : []
+        // One name, many rows: the roster is shared by every conversation and
+        // project, and agent names are reusable serials. Keep the whole history
+        // per name and let the reader pick by time — a Map of one row per name
+        // silently overwrote every older entry, which is what made the table
+        // show other conversations' work.
+        const byName = new Map()
+        for (const record of records) {
+          if (record === null || typeof record !== 'object') continue
+          if (typeof record.name !== 'string' || record.name === '') continue
+          const history = byName.get(record.name)
+          if (history === undefined) byName.set(record.name, [record])
+          else history.push(record)
+        }
+        store.roster = byName
+        store.rosterError = ''
+      } catch (error) {
+        store.rosterError = describeError(error)
+      }
+    }
+
+    async function loadCatalog (remote) {
+      if (store.catalogLoading) return
+      const session = remote && remote.session
+      if (session === undefined || typeof session.modelCatalog !== 'function') {
+        store.catalogError = 'no-remote'
+        emit()
+        return
+      }
+      store.catalogLoading = true
+      try {
+        const result = unwrap(await withTimeout(session.modelCatalog(), 8000, 'session/modelCatalog'))
+        store.catalog = result
+        store.catalogError = ''
+      } catch (error) {
+        store.catalogError = describeError(error)
+        hostLogger?.warn?.('team-dispatch: model catalog unavailable: %s', store.catalogError)
+      } finally {
+        store.catalogLoading = false
+        emit()
+      }
+    }
+
+    /**
+     * Re-read the configuration.
+     *
+     * Safe to call at any time: a failure is stored as state, never thrown at the
+     * caller. The shared fields are the default and the `sessions` column
+     * overrides them for this conversation, which is why two open tabs can show
+     * different switches at the same time.
+     */
+    async function refresh (remote, sessionId) {
+      if (typeof sessionId === 'string' && sessionId !== '') store.sessionId = sessionId
+      if (store.catalog === undefined) void loadCatalog(remote)
+      if (store.roster === undefined) void loadRoster()
+      try {
+        const result = unwrap(await withTimeout(remote.settings.describe(), 6000, 'settings/describe'))
+        const view = pickNamespace(result && result.namespaces)
+        if (view === undefined) {
+          store.phase = 'absent'
+          store.error = ''
+          store.ns = undefined
+          store.revision = undefined
+          store.value = {}
+          store.sessions = {}
+          emit()
+          return false
+        }
+        const value = view.value !== null && typeof view.value === 'object' ? view.value : {}
+        store.value = value
+        store.sessions = parseChoices(value.sessions)
+        store.ns = view.ns
+        store.revision = view.revision
+        store.phase = 'ready'
+        store.error = ''
+        emit()
+        return true
+      } catch (error) {
+        store.phase = 'error'
+        store.error = describeError(error)
+        emit()
+        return false
+      }
+    }
+
+    /**
+     * Write one patch.
+     *
+     * `options.entry` writes only this conversation's row inside the `sessions`
+     * column; anything else goes to the shared fields. Optimistic state is applied
+     * first (so a click paints at once) and rolled back from the re-read on
+     * failure — a stale revision is the likeliest refusal, so the failure path also
+     * resyncs.
+     */
+    async function write (remote, patch, options = {}) {
+      if (store.phase !== 'ready' || store.ns === undefined) return false
+      if (store.busy) return false
+      const before = { value: store.value, sessions: store.sessions, revision: store.revision }
+      const shared = patch && typeof patch === 'object' ? patch : {}
+      const entry = options.entry
+      const scoped = entry !== undefined && typeof entry === 'object'
+      const outgoing = scoped
+        ? { ...shared, sessions: encodeChoices(withOwn(store.sessions, store.sessionId, entry)) }
+        : { ...shared }
+      if (scoped) {
+        store.sessions = parseChoices(outgoing.sessions)
+      }
+      store.busy = true
+      store.writeError = ''
+      emit()
+      try {
+        unwrap(await withTimeout(remote.settings.update(store.ns, outgoing, store.revision), 15000, 'settings/update'))
+        store.busy = false
+        // The host may answer before the mirror observes the new revision; a short
+        // settle loop is cheaper than a flickering chip.
+        for (const delay of [0, 120, 300, 700]) {
+          if (delay > 0) await sleep(delay)
+          await refresh(remote)
+          if (store.phase === 'ready') break
+        }
+        emit()
+        return true
+      } catch (error) {
+        store.busy = false
+        store.value = before.value
+        store.sessions = before.sessions
+        store.revision = before.revision
+        store.writeError = describeError(error)
+        emit()
+        await refresh(remote)
+        return false
+      }
+    }
+
+    // ---------------------------------------------------------------- CSS
+
+    const CSS = `
+.td-chip{display:inline-flex;align-items:center;position:relative}
+.td-icon{opacity:.78;transition:opacity .12s ease,color .12s ease;color:currentColor}
+.td-icon[data-state='on']{opacity:1;color:var(--dsh-accent,currentColor)}
+.td-icon[data-state='disabled']{opacity:.4}
+.td-chip__button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.td-chip__button:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+/* Hover changes the background only. An earlier rule also forced opacity 1 here,
+   which meant the one moment you look at the icon to decide whether to click it
+   was the moment it stopped telling you the answer. */
+.td-chip__button[data-disabled='true']{cursor:not-allowed}
+.td-chip__button[data-disabled='true']:hover{background:transparent}
+.td-chip__button[data-disabled='true'] .td-icon{opacity:.4}
+.td-panel{position:absolute;right:0;bottom:calc(100% + 8px);z-index:60;width:320px;max-height:min(70vh,540px);overflow-y:auto;overscroll-behavior:contain;padding:8px;border-radius:10px;background:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e));border:1px solid var(--dsh-border,rgba(127,127,127,.25));box-shadow:0 10px 30px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:2px}
+.td-panel__title{font-size:11px;letter-spacing:.04em;text-transform:uppercase;opacity:.6;padding:4px 8px 6px}
+.td-panel__row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;text-align:left;cursor:pointer}
+.td-panel__row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-panel__row[disabled]{cursor:not-allowed;opacity:.55}
+.td-panel__row[disabled]:hover{background:transparent}
+.td-panel__label{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.td-panel__sub{font-size:11px;opacity:.6;white-space:normal;line-height:1.35}
+.td-panel__value{flex:none;font-size:12px;opacity:.85}
+.td-panel__group{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.td-panel__group+.td-panel__group{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));margin-top:4px;padding-top:6px}
+.td-panel__grouphead{display:flex;flex-direction:column;gap:1px;padding:4px 8px 4px;opacity:.62}
+.td-panel__grouplabel{font-size:11px;letter-spacing:.03em}
+.td-panel__mark{flex:none;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;line-height:1}
+.td-panel__mark--checkbox{border-radius:4px;border:1px solid currentColor}
+.td-panel__mark--checkbox[data-on='true']{background:currentColor}
+.td-panel__mark--checkbox[data-on='true'] span{color:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e))}
+.td-panel__mark--radio{border-radius:50%;border:1px solid currentColor}
+.td-panel__dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+.td-panel__error{margin:2px 8px 4px;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:6px;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+.td-panel__footer{margin-top:4px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.22));padding-top:6px}
+.td-panel__row--footer{font-size:12px;opacity:.9}
+.td-view{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px;padding:0 4px}
+.td-view__bar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-view__title{font-size:13px;font-weight:600;margin-right:auto}
+.td-view__body{flex:1;min-height:0;overflow:auto;padding:0 12px 16px}
+.td-tab{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px}
+.td-tab__bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__title{font-size:12px;font-weight:600;margin-right:auto}
+.td-tab__btn{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:6px;background:transparent;color:inherit;font-size:11px;cursor:pointer}
+.td-tab__btn:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-tab__btn[data-on='true']{border-color:var(--dsh-accent,currentColor);color:var(--dsh-accent,currentColor)}
+.td-tab__modes{display:flex;gap:0;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__mode{flex:1;padding:5px 10px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));background:transparent;color:inherit;font-size:11px;cursor:pointer}
+/* Overlap the shared edge instead of deleting it. Removing the last segment's
+   left border makes the selected state lose that edge entirely, because the
+   highlight paints the border it has — so the box looked open on the left
+   whenever B was chosen. */
+.td-tab__mode:first-child{border-radius:6px 0 0 6px}
+.td-tab__mode:last-child{border-radius:0 6px 6px 0;margin-left:-1px}
+.td-tab__mode[data-on='true']{background:rgba(127,127,127,.2);color:var(--dsh-accent,inherit);border-color:var(--dsh-accent,currentColor);font-weight:600;position:relative;z-index:1}
+.td-tab__body{flex:1;min-height:0;overflow:auto;padding:0 12px 12px}
+.td-row{display:grid;align-items:center;gap:16px;height:44px;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12));cursor:pointer}
+.td-row[data-done='true']{opacity:.5}
+.td-row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.09))}
+.td-row__head{height:26px;cursor:default;font-size:11px;opacity:.62;letter-spacing:.02em}
+.td-row__head:hover{background:transparent}
+.td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
+.td-cell--task{font-size:13px}
+.td-cell--model{opacity:.82}
+.td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
+.td-row__head .td-cell--num{text-align:right}
+.td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7}
+.td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
+.td-route__row{display:flex;align-items:center;gap:8px}
+.td-route__row label{font-size:11px;opacity:.7;width:78px;flex:none}
+.td-route__row input,.td-route__row select{flex:1;min-width:0;padding:4px 7px;font-size:11px;background:transparent;color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form{display:flex;flex-direction:column;gap:18px;padding:2px 0 24px}
+.td-form__group{display:flex;flex-direction:column;gap:2px}
+.td-form__legend{font-size:12px;font-weight:600;padding:0 0 6px;opacity:.9}
+.td-form__field{display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-form__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.td-form__label{font-size:13px}
+.td-form__desc{font-size:11px;line-height:1.45;opacity:.62;white-space:normal}
+.td-form__control{flex:none;display:flex;align-items:center;gap:6px;padding-top:2px}
+.td-form__control input:not([type='checkbox']):not([type='radio']),.td-form__control select{min-width:180px;padding:4px 7px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form__control input[type='text']{width:320px}
+.td-form__pair{display:inline-flex;align-items:center;gap:8px}
+.td-form__note{font-size:11px;opacity:.62;white-space:nowrap}
+.td-form__control input.td-form__wide{width:460px}
+/* The dropdown list is drawn by the OS, not by this stylesheet, so it does not
+   inherit our colours. Without color-scheme, Windows paints a light popup under
+   our light-on-dark text and the options become unreadable: the option{background}
+   rule alone never applies to the native popup. */
+.td-form__control select,.td-route__row select{color-scheme:dark light}
+.td-form__control select option,.td-route__row select option{background:var(--dsh-bg,#1b1b1f);color:var(--dsh-fg,#e6e6e6)}
+.td-switch{position:relative;flex:none;width:34px;height:20px;padding:0;border-radius:10px;cursor:pointer;border:1px solid var(--dsh-border,rgba(127,127,127,.32));background:rgba(127,127,127,.18);transition:background .15s ease,border-color .15s ease}
+.td-switch__knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsh-text,currentColor);opacity:.72;transition:transform .15s ease,opacity .15s ease}
+.td-switch[data-on='true']{background:var(--dsh-accent,#4a8cff);border-color:var(--dsh-accent,#4a8cff)}
+.td-switch[data-on='true'] .td-switch__knob{transform:translateX(14px);background:#fff;opacity:1}
+.td-switch:disabled{opacity:.4;cursor:not-allowed}
+.td-switch:not(:disabled):hover{background:rgba(127,127,127,.3)}
+.td-switch[data-on='true']:not(:disabled):hover{background:var(--dsh-accent,#4a8cff)}
+.td-switch:focus-visible{outline:2px solid var(--dsh-accent,#4a8cff);outline-offset:2px}
+.td-form__error{margin:6px 0 0;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.4;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+`
+
+    // -------------------------------------------------------------------- the chip
+
+    /**
+     * The composer chip.
+     *
+     * Left click flips *this conversation's* switch and nothing else; right click
+     * opens the panel. The chip is never `disabled`: a click while the
+     * configuration is unknown re-reads it, and an unreadable configuration says
+     * why in the tooltip — a control hidden behind a tooltip that cannot show is
+     * the failure this avoids.
+     */
+    function DispatchChip (props) {
+      const { t, remote } = props
+      const [, bump] = react.useState(0)
+      react.useEffect(() => subscribe(() => bump((count) => count + 1)), [])
+
+      const chat = typeof props.sessionId === 'string' && props.sessionId !== ''
+        ? props.sessionId
+        : typeof props.chatId === 'string' && props.chatId !== ''
+          ? props.chatId
+          : undefined
+      react.useEffect(() => {
+        void refresh(remote, chat)
+      }, [chat])
+
+      const ready = store.phase === 'ready'
+      const shared = store.value
+      const on = ready && dispatchOnOf(store.sessions, chat, shared.defaultDispatchOn)
+      const masterOff = ready && shared.enabled === false
+      const absent = store.phase === 'absent'
+      const status = masterOff
+        ? t('chip.disabled')
+        : absent
+          ? t('chip.absent')
+          : store.phase === 'error'
+            ? `${t('chip.error')}: ${store.error}`
+            : store.busy
+              ? t('chip.busy')
+              : ''
+      const title = status !== '' ? status : t(on ? 'chip.on' : 'chip.off')
+
+      const toggle = async () => {
+        if (!ready) {
+          await refresh(remote, chat)
+          return
+        }
+        await write(remote, {}, { entry: { dispatchOn: !on } })
+      }
+
+      return react.createElement(
+        'span',
+        { className: 'td-chip' },
+        react.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'td-chip__button',
+            'data-on': on ? 'true' : 'false',
+            'data-disabled': masterOff ? 'true' : 'false',
+            role: 'switch',
+            'aria-checked': on,
+            'aria-label': t(on ? 'chip.on' : 'chip.off'),
+            title,
+            onContextMenu: (event) => {
+              if (event && typeof event.preventDefault === 'function') event.preventDefault()
+              if (masterOff) return
+              store.panelOpen = !store.panelOpen
+              store.routeFor = undefined
+              emit()
+            },
+            onClick: () => {
+              if (masterOff) return
+              void toggle()
+            },
+          },
+          react.createElement(DispatchIcon, { size: 16, state: masterOff ? 'disabled' : on ? 'on' : 'off' }),
+        ),
+        ...(store.panelOpen && !masterOff ? [panelNode(t, remote, chat)] : []),
+      )
+    }
+
+    function openSectionThroughStoreSeat (get, sectionId) {
+      let slots
+      try {
+        slots = get('slots')
+      } catch {
+        return false
+      }
+      if (slots === undefined || typeof slots.entries !== 'function') return false
+      let seat
+      try {
+        seat = slots.entries('sidebar.settings')[0]?.store
+      } catch {
+        return false
+      }
+      if (seat === null || typeof seat !== 'object' || typeof seat.create !== 'function') return false
+      try {
+        const instance = seat.create()
+        const openSection = instance?.actions?.openSection
+        if (typeof openSection === 'function') {
+          openSection(sectionId)
+          return true
+        }
+        const open = instance?.actions?.open
+        if (typeof open === 'function') {
+          open()
+          return true
+        }
+      } catch {
+        return false
+      }
+      return false
+    }
+
+    /**
+     * The right-click panel: the handful of preferences worth reaching without
+     * opening settings, plus a way into the full form.
+     *
+     * Two of the rows are one-of-N choices, not checkboxes. Two mutually exclusive
+     * checkboxes cannot express a third state, and the old build tried to patch
+     * that with a "both are on, this one wins" warning — a form that has to explain
+     * itself that way is the wrong shape. Radios say what is true: exactly one of
+     * these is in force.
+     */
+    function panelNode (t, remote, chat) {
+      const ready = store.phase === 'ready'
+      const value = store.value
+      const canWrite = ready && !store.busy
+      const policy = reusePolicyOf(value)
+      const own = ownChoice(store.sessions, chat)
+      const purge = value.autoPurgeCompleted === true
+      const goal = value.subagentGoalMode === true
+      const subject = value.meaningfulSubject !== false
+      const resume = value.resumeInterrupted !== false
+
+      const mark = (kind, on) => react.createElement(
+        'span',
+        { className: `td-panel__mark td-panel__mark--${kind}`, 'data-on': on ? 'true' : 'false' },
+        kind === 'radio'
+          ? (on ? react.createElement('span', { className: 'td-panel__dot' }) : null)
+          : (on ? react.createElement('span', null, '✓') : null),
+      )
+
+      // The group head says what the group means; a row says only what makes this
+      // option different from its sibling. Repeating the group sentence on every
+      // row is how a two-item choice ends up looking like three paragraphs.
+      const item = (key, labelKey, descKey, on, act, live, kind) => react.createElement(
+        'button',
+        {
+          key,
+          type: 'button',
+          role: kind === 'radio' ? 'menuitemradio' : 'menuitemcheckbox',
+          className: 'td-panel__row',
+          disabled: !live,
+          title: t(descKey),
+          'aria-checked': on,
+          onClick: act,
+        },
+        react.createElement('span', { className: 'td-panel__label' },
+          react.createElement('span', null, t(labelKey)),
+          react.createElement('span', { className: 'td-panel__sub' }, t(descKey)),
+        ),
+        mark(kind, on),
+      )
+
+      const group = (key, labelKey, descKey, children) => react.createElement(
+        'div',
+        { key, className: 'td-panel__group', role: 'group', 'aria-label': t(labelKey) },
+        react.createElement('div', { className: 'td-panel__grouphead' },
+          react.createElement('span', { className: 'td-panel__grouplabel' }, t(labelKey)),
+          react.createElement('span', { className: 'td-panel__sub' }, t(descKey)),
+        ),
+        ...children,
+      )
+
+      const setShared = (patch) => { void write(remote, patch) }
+
+      return react.createElement(
+        'div',
+        { className: 'td-panel', role: 'menu', 'aria-label': t('panel.title') },
+        react.createElement('div', { className: 'td-panel__title' }, t('panel.title')),
+        group('policy', 'panel.reusePolicy', 'panel.reusePolicyDesc', [
+          item('reuse', 'panel.policy.reuse', 'panel.policy.reuseDesc', policy === 'reuse',
+            () => setShared({ reusePolicy: 'reuse' }), canWrite, 'radio'),
+          item('new', 'panel.policy.new', 'panel.policy.newDesc', policy === 'new',
+            () => setShared({ reusePolicy: 'new' }), canWrite, 'radio'),
+        ]),
+        item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setShared({ autoPurgeCompleted: !purge }), canWrite, 'checkbox'),
+        item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setShared({ resumeInterrupted: !resume }), canWrite, 'checkbox'),
+        item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setShared({ subagentGoalMode: !goal }), canWrite, 'checkbox'),
+        item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setShared({ meaningfulSubject: !subject }), canWrite, 'checkbox'),
+        ...(store.writeError !== ''
+          ? [react.createElement('div', { key: 'err', className: 'td-panel__error' }, `${t('panel.saveFailed')}: ${store.writeError}`)]
+          : []),
+        react.createElement(
+          'div',
+          { className: 'td-panel__footer' },
+          react.createElement(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'td-panel__row td-panel__row--footer',
+              onClick: () => {
+                store.panelOpen = false
+                emit()
+                openSectionThroughStoreSeat((name) => (name === 'slots' ? slotsRef : undefined), ENTRY_IDS[0])
+              },
+            },
+            t('panel.detail'),
+          ),
+        ),
+      )
+    }
+
+    // ------------------------------------------------------------------ the tab
+
+    /**
+     * One row per subagent: nine fixed columns, no wrapping, and an em dash for
+     * anything the projections cannot supply.
+     *
+     * `model` sits right after the subject because the question this view answers
+     * is "what is each agent burning, and on which model" — the spend column is
+     * half an answer without it.
+     */
+    function SubagentRows (props) {
+      const { t, rows, width, onPick } = props
+      const visible = visibleColumns(width)
+      const template = gridTemplate(width)
+      if (rows.length === 0) {
+        return react.createElement('div', { className: 'td-empty' }, t('tab.empty'))
+      }
+      const header = react.createElement(
+        'div',
+        { className: 'td-row td-row__head', style: { gridTemplateColumns: template } },
+        ...visible.map((column) => react.createElement('div', {
+          key: column,
+          className: `td-cell${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+        }, t(`col.${column}`))),
+      )
+      const body = rows.map((row, index) => react.createElement(
+        'div',
+        {
+          key: row.id,
+          className: 'td-row',
+          // Finished rows stay in place, dimmed. Removing them would make the
+          // table jump under the pointer every time a child settles, and hiding
+          // the fact that it finished entirely leaves no way to notice a stall.
+          'data-done': row.running === true ? 'false' : 'true',
+          style: { gridTemplateColumns: template },
+          onClick: () => onPick(row),
+        },
+        ...visible.map((column) => react.createElement('div', {
+          key: column,
+          className: `td-cell${column === 'task' ? ' td-cell--task' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+          title: row.cells[column],
+        }, column === 'index' ? String(index + 1) : row.cells[column])),
+      ))
+      return react.createElement('div', null, header, ...body)
+    }
+
+
+    /**
+     * The per-row route editor: applies to this agent only, stored in `sessions`.
+     *
+     * Both controls are dropdowns fed by the host's model catalog. A free-text box
+     * here would let a user type a model the host cannot route, and the failure
+     * would show up much later as a subagent that quietly fell back to the default.
+     */
+    function routeEditor (t, remote, sessionId, row) {
+      const own = ownChoice(store.sessions, sessionId)
+      const route = own && own.agents && own.agents[row.name] ? own.agents[row.name] : {}
+      const set = (key, text) => {
+        const agents = { ...(own && own.agents ? own.agents : {}) }
+        const current = { ...(agents[row.name] ?? {}) }
+        if (text === '') delete current[key]
+        else current[key] = text
+        if (Object.keys(current).length === 0) delete agents[row.name]
+        else agents[row.name] = current
+        void write(remote, {}, {
+          entry: { agents: Object.keys(agents).length === 0 ? undefined : agents },
+        })
+      }
+      const options = modelChoices(store.catalog)
+      const storedModel = typeof route.model === 'string' ? route.model : 'same'
+      const efforts = effortChoices(store.catalog, storedModel)
+      const storedEffort = typeof route.reasoning === 'string' ? route.reasoning : 'same'
+      return react.createElement(
+        'div',
+        { className: 'td-route' },
+        react.createElement('div', { className: 'td-route__hint' }, `${row.name} · ${t('tab.routeHint')}`),
+        react.createElement(
+          'div',
+          { className: 'td-route__row' },
+          react.createElement('label', { htmlFor: `td-model-${row.name}` }, t('field.subagentModel')),
+          react.createElement(
+            'select',
+            {
+              id: `td-model-${row.name}`,
+              value: storedModel,
+              onChange: (event) => {
+                const next = event.target.value
+                set('model', next === 'same' ? '' : next)
+                if (next === 'same') set('reasoning', '')
+              },
+            },
+            react.createElement('option', { value: 'same' }, t('panel.follow')),
+            ...options.map((choice) => react.createElement('option', { key: choice.value, value: choice.value }, choice.label)),
+          ),
+        ),
+        react.createElement(
+          'div',
+          { className: 'td-route__row' },
+          react.createElement('label', { htmlFor: `td-effort-${row.name}` }, t('field.subagentReasoning')),
+          react.createElement(
+            'select',
+            {
+              id: `td-effort-${row.name}`,
+              value: storedEffort,
+              disabled: efforts.length === 0,
+              onChange: (event) => {
+                const next = event.target.value
+                set('reasoning', next === 'same' ? '' : next)
+              },
+            },
+            react.createElement('option', { value: 'same' }, t('panel.follow')),
+            ...efforts.map((effort) => react.createElement('option', { key: effort.id, value: effort.id }, effort.name ?? effort.id)),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * Build the rows from the session projections.
+     *
+     * A missing projection is `—`, not `0`: the two mean different things and only
+     * one of them is honest. `external` children are skipped, the same way the
+     * host's own subagent list skips them.
+     */
+    let projectionSource
+    /** Test seam: let the fixture harness supply projections without a live host. */
+    function setProjectionSource (source) {
+      projectionSource = typeof source === 'function' ? source : undefined
+    }
+
+    /**
+     * What one agent is doing now, from its roster history.
+     *
+     * The roster is ONE file shared by every conversation and every project, and
+     * agent names are bare serials (`t1`, `t2`) that get reused, so the same name
+     * appears many times over. Looking a name up directly handed this session's
+     * `t1` the last thing some other project's `t1` did — the table showed jobs
+     * from other conversations.
+     *
+     * The catalog carries `createdAt`, so the only rows that can belong to this
+     * agent are the ones written after it was created. Among those the newest
+     * wins. A row whose clock could not be read is dropped rather than guessed
+     * at: falling back to the frozen label is wrong but harmless, showing another
+     * conversation's work is neither.
+     */
+    function rosterDoing (name, createdAt) {
+      if (store.roster === undefined) return undefined
+      const history = store.roster.get(name)
+      if (!Array.isArray(history) || history.length === 0) return undefined
+      const since = typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : undefined
+      let best
+      for (const record of history) {
+        if (record === null || typeof record !== 'object') continue
+        const usedMs = typeof record.usedMs === 'number' ? record.usedMs : undefined
+        if (usedMs === undefined) continue
+        if (since !== undefined && usedMs < since) continue
+        if (best === undefined || usedMs > best.usedMs) best = { record, usedMs }
+      }
+      if (best === undefined) return undefined
+      const doing = best.record.doing
+      return typeof doing === 'string' && doing.trim() !== '' ? doing.trim() : undefined
+    }
+    function readRows (sessionId, now, showDone = true) {
+      if (typeof sessionId !== 'string' || sessionId === '' || projectionSource === undefined) return []
+      let values
+      try {
+        values = projectionSource(sessionId)
+      } catch {
+        return []
+      }
+      if (values === null || typeof values !== 'object') return []
+      const catalog = Array.isArray(values.subagentCatalog) ? values.subagentCatalog : []
+      const rows = []
+      for (const child of catalog) {
+        if (child === null || typeof child !== 'object') continue
+        if (child.mode === 'external') continue
+        const id = typeof child.id === 'string' ? child.id : ''
+        if (id === '') continue
+        let childValues
+        try {
+          childValues = projectionSource(id)
+        } catch {
+          childValues = undefined
+        }
+        const usage = childValues && childValues.tokenUsage ? childValues.tokenUsage : undefined
+        const stats = childValues && childValues.sessionStats ? childValues.sessionStats : undefined
+        const timing = childValues && childValues.subagentTiming ? childValues.subagentTiming : undefined
+        const name = typeof child.name === 'string' && child.name !== ''
+          ? child.name
+          : typeof child.label === 'string' && child.label !== ''
+            ? child.label
+            : id.slice(0, 8)
+        const task = typeof child.label === 'string' && child.label !== '' ? child.label : name
+        // A reused agent keeps its creation label forever, because the host
+        // freezes it and offers no rename. The roster row written when it was last
+        // dispatched is the only thing that moves, so it wins when one belongs to
+        // this agent — see rosterDoing for why a bare name lookup is not enough.
+        const doing = rosterDoing(name, child.createdAt) ?? task
+        // What this agent is actually running on. `next` is the pending selection
+        // and falls back to the last used one inside the projection's own view, so
+        // reading `next` first is what the host itself does.
+        const selection = childValues && childValues.modelSelection
+          ? (childValues.modelSelection.next ?? childValues.modelSelection.lastUsed)
+          : undefined
+        const model = selection && typeof selection.model === 'string' && selection.model !== ''
+          ? selection.model
+          : undefined
+        // Whether it is still working. The catalog row does not carry this and
+        // the snapshot has no bare `running` key, so the honest signal is
+        // subagentTiming.active: an open turn exists only while the child is
+        // running, and a child that has settled keeps just `settledMs`.
+        const running = Boolean(timing !== undefined && typeof timing === 'object' && timing.active !== undefined)
+        if (!running && showDone === false) continue
+        const cells = rowCells({
+          index: rows.length + 1,
+          task: doing,
+          subject: name,
+          model,
+          usage,
+          stats,
+          timing,
+          running,
+          now,
+        })
+        rows.push({ id, name, cells, model, running })
+      }
+      return rows
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    /** One labelled field row in the settings form. */
+    function Field (props) {
+      const { t, name, children } = props
+      return react.createElement(
+        'div',
+        { className: 'td-form__field' },
+        react.createElement('div', { className: 'td-form__meta' },
+          react.createElement('div', { className: 'td-form__label' }, t(`field.${name}`)),
+          react.createElement('div', { className: 'td-form__desc' }, t(`field.${name}.desc`)),
+        ),
+        react.createElement('div', { className: 'td-form__control' }, children),
+      )
+    }
+
+    /**
+     * The same ledger, as a full-width conversation view.
+     *
+     * The sidebar pane and this tab share `SubagentRows`, so there is one
+     * definition of what a row means — two independent tables would drift the
+     * first time a column changed. What differs is only the frame: a view owns
+     * the whole centre column, so it supplies its own scrollport and a wider
+     * default (the centre column is not a 320px sidebar).
+     */
+    /**
+     * The width the ledger actually got, measured rather than assumed.
+     *
+     * The view used to hard-code 860, so on a wide centre column the table
+     * occupied the left half and the rest was empty. Measuring is the only way to
+     * know: the column's width depends on the window, the sidebar state, and
+     * whether the conversation panel is split. The observer keeps it honest when
+     * any of those change. The initial value is the window, not a magic number,
+     * so the first paint is already close instead of snapping once.
+     */
+    function useContainerWidth () {
+      const ref = react.useRef(null)
+      const [width, setWidth] = react.useState(() => (
+        typeof window === 'object' && Number.isFinite(window.innerWidth) ? window.innerWidth : 960
+      ))
+      const measure = react.useCallback((node) => {
+        if (node === null || typeof node !== 'object') return
+        const box = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : undefined
+        if (box === undefined || !Number.isFinite(box.width) || box.width <= 0) return
+        setWidth((previous) => (Math.abs(previous - box.width) < 1 ? previous : box.width))
+      }, [])
+      react.useEffect(() => {
+        const node = ref.current
+        if (node === null) return undefined
+        measure(node)
+        if (typeof ResizeObserver !== 'function') return undefined
+        const observer = new ResizeObserver(() => measure(node))
+        observer.observe(node)
+        return () => observer.disconnect()
+      }, [measure])
+      return { ref, width }
+    }
+
+    function DispatchView (props) {
+      const { t, remote } = props
+      const [, bump] = react.useState(0)
+      react.useEffect(() => subscribe(() => bump((count) => count + 1)), [])
+
+      const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined
+      const box = useContainerWidth()
+      const width = box.width
+
+      // The duration is derived from the projection, but React only repaints when
+      // something changes. Without this the clock advanced in fits, whenever the
+      // session projection store happened to publish. Only rows with an open
+      // interval are worth repainting for, so an idle ledger schedules nothing.
+      const live = readRows(sessionId, store.now).some((row) => row.running === true)
+      react.useEffect(() => {
+        if (!live) return undefined
+        const timer = setInterval(() => {
+          store.now = Date.now()
+          emit()
+        }, TICK_MS)
+        return () => clearInterval(timer)
+      }, [live, sessionId])
+
+      react.useEffect(() => {
+        void refresh(remote, sessionId)
+      }, [sessionId])
+
+      const rows = readRows(sessionId, store.now, store.value.showCompletedInPanel !== false)
+      const ready = store.phase === 'ready'
+      const value = store.value
+      const on = ready && dispatchOnOf(store.sessions, sessionId, value.defaultDispatchOn)
+      const showDone = ready && value.showCompletedInPanel !== false
+      const redispatch = ready && value.redispatchNudge !== false
+      const picked = store.routeFor === undefined ? undefined : rows.find((row) => row.id === store.routeFor)
+      // The bar is the only place these live on this surface. Both are things a
+      // row cannot tell you by looking, so they belong next to the table rather
+      // than only in the settings page three clicks away.
+      const barToggle = (key, labelKey, state) => react.createElement(
+        'button',
+        {
+          type: 'button',
+          className: 'td-tab__btn',
+          'data-on': state ? 'true' : 'false',
+          role: 'switch',
+          'aria-checked': state,
+          onClick: () => { if (ready) void write(remote, { [key]: !state }) },
+        },
+        t(labelKey),
+      )
+
+      return react.createElement(
+        'div',
+        { className: 'td-view', ref: box.ref },
+        react.createElement(
+          'div',
+          { className: 'td-view__bar' },
+          react.createElement('span', { className: 'td-view__title' }, t('view.title')),
+          barToggle('showCompletedInPanel', 'view.showDone', showDone),
+          barToggle('redispatchNudge', 'view.redispatch', redispatch),
+          react.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'td-tab__btn',
+              'data-on': on ? 'true' : 'false',
+              role: 'switch',
+              'aria-checked': on,
+              onClick: () => { if (ready) void write(remote, {}, { entry: { dispatchOn: !on } }) },
+            },
+            t(on ? 'view.dispatchOn' : 'view.dispatchOff'),
+          ),
+          react.createElement(
+            'button',
+            {
+              type: 'button',
+              className: 'td-tab__btn',
+              onClick: () => { void refresh(remote, sessionId) },
+            },
+            t('tab.refresh'),
+          ),
+        ),
+        picked === undefined ? null : routeEditor(t, remote, sessionId, picked),
+        react.createElement(
+          'div',
+          { className: 'td-view__body' },
+          react.createElement(SubagentRows, { t, rows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
+        ),
+      )
+    }
+
+    /**
+     * The authoritative form.
+     *
+     * Sixteen fields in three groups, reading `scope.getSnapshot()` (the settings
+     * service's own mirror) and writing through `savePatch`, which is the path the
+     * host guarantees: `remote.settings.mutate` + `acceptView`, with a read-back
+     * that fails if the value did not land.
+     */
+    function SettingsSection (props) {
+      const { t, scope, savePatch, remote } = props
+      const [, bump] = react.useState(0)
+      react.useEffect(() => {
+        if (scope === undefined || typeof scope.subscribe !== 'function') return undefined
+        return scope.subscribe(() => bump((count) => count + 1))
+      }, [scope])
+      // The settings page can be the first surface opened, before any chip has
+      // refreshed the store, so the model dropdown fetches the catalog itself
+      // rather than waiting for a neighbour to have done it.
+      react.useEffect(() => {
+        if (store.catalog !== undefined || remote === undefined) return undefined
+        void loadCatalog(remote)
+        return subscribe(() => bump((count) => count + 1))
+      }, [remote])
+
+      const snapshot = scope !== undefined && typeof scope.getSnapshot === 'function'
+        ? scope.getSnapshot()
+        : { status: 'loading', value: {}, writable: false }
+      const value = snapshot.value !== null && typeof snapshot.value === 'object' ? snapshot.value : {}
+      const writable = snapshot.writable === true && snapshot.status === 'ready'
+      const mode = value.mode === 'warn' ? 'warn' : 'enforce'
+      const policy = reusePolicyOf(value)
+      const [error, setError] = react.useState('')
+
+      const save = async (patch) => {
+        setError('')
+        try {
+          await savePatch(patch)
+        } catch (failure) {
+          setError(describeError(failure))
+        }
+      }
+
+      // A real switch, not a native checkbox. The host's own checkbox chrome is the
+      // browser default (a white square on a dark page), and a settings row where
+      // the only affordance is a 15px box is the kind of control people click twice.
+      const toggle = (name, current) => react.createElement(
+        'button',
+        {
+          type: 'button',
+          role: 'switch',
+          'aria-checked': current === true,
+          'aria-label': t(`field.${name}`),
+          className: 'td-switch',
+          'data-on': current === true ? 'true' : 'false',
+          disabled: !writable,
+          onClick: () => { void save({ [name]: current !== true }) },
+        },
+        react.createElement('span', { className: 'td-switch__knob' }),
+      )
+
+      const text = (name, current, placeholder, wide) => react.createElement('input', {
+        type: 'text',
+        defaultValue: typeof current === 'string' ? current : '',
+        disabled: !writable,
+        placeholder: placeholder ?? '',
+        // Three absolute paths in one page; at the default width the tail that
+        // actually distinguishes them is the part that gets cut off.
+        className: wide === true ? 'td-form__wide' : undefined,
+        onBlur: (event) => {
+          if (event.target.value !== (typeof current === 'string' ? current : '')) void save({ [name]: event.target.value })
+        },
+      })
+
+      const number = (name, current, min) => react.createElement('input', {
+        type: 'number',
+        defaultValue: typeof current === 'number' ? current : 0,
+        min,
+        disabled: !writable,
+        onBlur: (event) => {
+          const next = Number(event.target.value)
+          if (Number.isFinite(next) && next !== current) void save({ [name]: next })
+        },
+      })
+
+      const select = (name, current, values, labelPrefix) => react.createElement(
+        'select',
+        {
+          value: typeof current === 'string' ? current : values[0],
+          disabled: !writable,
+          onChange: (event) => { void save({ [name]: event.target.value }) },
+        },
+        ...values.map((option) => react.createElement(
+          'option',
+          { key: option, value: option },
+          labelPrefix === undefined ? option : t(`${labelPrefix}.${option}`),
+        )),
+      )
+
+      // Two or three exclusive answers to one question are radio-like, so they are
+      // one dropdown rather than a row of checkboxes: checkboxes let both be ticked
+      // and then need a rule to say which one won.
+      const choice = (name, current, values, labelPrefix) => select(name, current, values, labelPrefix)
+
+      const catalogOptions = () => modelChoices(store.catalog)
+
+      // A dropdown holding only "follow the main conversation" is ambiguous: it
+      // means either the host exposes one model or the registry never arrived.
+      // Say which, in the control itself, rather than leaving the reader to guess.
+      const catalogNote = () => {
+        if (store.catalog !== undefined) return null
+        const why = store.catalogError === '' ? t('field.modelLoading') : `${t('field.modelUnavailable')}${store.catalogError}`
+        return react.createElement('span', { className: 'td-form__note' }, why)
+      }
+
+      const modelSelect = (name, current) => {
+        const options = catalogOptions()
+        const stored = typeof current === 'string' && current !== '' ? current : 'same'
+        return react.createElement(
+          'span',
+          { className: 'td-form__pair' },
+          react.createElement(
+            'select',
+            {
+              value: stored,
+              disabled: !writable,
+              onChange: (event) => { void save({ [name]: event.target.value }) },
+            },
+            react.createElement('option', { value: 'same' }, t('panel.follow')),
+            ...options.map((option) => react.createElement('option', { key: option.value, value: option.value }, option.label)),
+          ),
+          options.length === 0 ? catalogNote() : null,
+        )
+      }
+
+      const effortSelect = (name, current, modelValue) => {
+        const efforts = effortChoices(store.catalog, typeof modelValue === 'string' ? modelValue : 'same')
+        const stored = typeof current === 'string' && current !== '' ? current : 'same'
+        return react.createElement(
+          'select',
+          {
+            value: stored,
+            disabled: !writable || efforts.length === 0,
+            onChange: (event) => { void save({ [name]: event.target.value }) },
+          },
+          react.createElement('option', { value: 'same' }, t('panel.follow')),
+          ...efforts.map((effort) => react.createElement('option', { key: effort.id, value: effort.id }, effort.name ?? effort.id)),
+        )
+      }
+
+      const group = (titleKey, fields) => react.createElement(
+        'div',
+        { className: 'td-form__group' },
+        react.createElement('div', { className: 'td-form__legend' }, t(titleKey)),
+        ...fields,
+      )
+
+      return react.createElement(
+        'div',
+        { className: 'td-form' },
+        snapshot.status === 'loading'
+          ? react.createElement('div', { className: 'td-empty' }, t('chip.loading'))
+          : null,
+        group('group.policy', [
+          react.createElement(Field, { key: 'mode', t, name: 'mode' }, select('mode', value.mode, MODES)),
+          react.createElement(Field, { key: 'defaultDispatchOn', t, name: 'defaultDispatchOn' },
+            toggle('defaultDispatchOn', value.defaultDispatchOn)),
+          react.createElement(Field, { key: 'dispatchMode', t, name: 'dispatchMode' }, select('dispatchMode', value.dispatchMode, ['A', 'B'])),
+          react.createElement(Field, { key: 'reusePolicy', t, name: 'reusePolicy' },
+            choice('reusePolicy', policy, ['reuse', 'new'], 'field.reusePolicy')),
+        ]),
+        group('group.runtime', [
+          react.createElement(Field, { key: 'subagentModel', t, name: 'subagentModel' },
+            modelSelect('subagentModel', value.subagentModel)),
+          react.createElement(Field, { key: 'subagentReasoning', t, name: 'subagentReasoning' },
+            effortSelect('subagentReasoning', value.subagentReasoning, value.subagentModel)),
+          react.createElement(Field, { key: 'subagentGoalMode', t, name: 'subagentGoalMode' },
+            toggle('subagentGoalMode', value.subagentGoalMode)),
+          react.createElement(Field, { key: 'meaningfulSubject', t, name: 'meaningfulSubject' },
+            toggle('meaningfulSubject', value.meaningfulSubject)),
+          // The cap only means something under enforce; warn never denies, so the
+          // field is hidden there rather than sitting there doing nothing.
+          mode === 'warn' ? null : react.createElement(Field, { key: 'maxBlockedPerTurn', t, name: 'maxBlockedPerTurn' },
+            number('maxBlockedPerTurn', value.maxBlockedPerTurn, 0)),
+          react.createElement(Field, { key: 'litterNudges', t, name: 'litterNudges' }, toggle('litterNudges', value.litterNudges)),
+          react.createElement(Field, { key: 'redispatchNudge', t, name: 'redispatchNudge' }, toggle('redispatchNudge', value.redispatchNudge)),
+          react.createElement(Field, { key: 'resumeInterrupted', t, name: 'resumeInterrupted' },
+            toggle('resumeInterrupted', value.resumeInterrupted)),
+        ]),
+        group('group.purge', [
+          react.createElement(Field, { key: 'autoPurgeCompleted', t, name: 'autoPurgeCompleted' },
+            toggle('autoPurgeCompleted', value.autoPurgeCompleted)),
+          react.createElement(Field, { key: 'purgeTiming', t, name: 'purgeTiming' },
+            select('purgeTiming', value.purgeTiming, PURGE_TIMINGS, 'field.purgeTiming')),
+          react.createElement(Field, { key: 'purgeNudgeLimit', t, name: 'purgeNudgeLimit' },
+            number('purgeNudgeLimit', value.purgeNudgeLimit, 0)),
+          react.createElement(Field, { key: 'showCompletedInPanel', t, name: 'showCompletedInPanel' },
+            toggle('showCompletedInPanel', value.showCompletedInPanel)),
+          react.createElement(Field, { key: 'purgeArchive', t, name: 'purgeArchive' },
+            toggle('purgeArchive', value.purgeArchive)),
+        ]),
+        group('group.files', [
+          react.createElement(Field, { key: 'rosterPath', t, name: 'rosterPath' }, text('rosterPath', value.rosterPath, undefined, true)),
+          react.createElement(Field, { key: 'metricsPath', t, name: 'metricsPath' }, text('metricsPath', value.metricsPath, undefined, true)),
+          react.createElement(Field, { key: 'rosterBackupDir', t, name: 'rosterBackupDir' },
+            text('rosterBackupDir', value.rosterBackupDir, undefined, true)),
+        ]),
+        error === '' ? null : react.createElement('div', { className: 'td-form__error' }, error),
+      )
+    }
+
+    // ------------------------------------------------------------------- styles
+
+    /**
+     * Inject the stylesheet, returning a disposer.
+     *
+     * The master switch has to leave no residue, and a `<style>` tag is residue:
+     * `enabled: false` removes it along with the three surfaces rather than leaving
+     * dead CSS in the document.
+     */
+    function installStyles () {
+      if (typeof document === 'undefined') return () => {}
+      const selector = `style[data-plugin-css=${JSON.stringify(STYLE_ID)}]`
+      const existing = document.querySelector(selector)
+      if (existing !== null) return () => existing.remove()
+      const tag = document.createElement('style')
+      tag.dataset.plugin = 'dsh-team-dispatch'
+      tag.dataset.pluginCss = STYLE_ID
+      tag.textContent = CSS
+      document.head.appendChild(tag)
+      return () => tag.remove()
+    }
+
+    // -------------------------------------------------------------------- apply
+
+    /** The slots service, captured once so the panel can deep-link into settings. */
+    let slotsRef
+
+    /** The host logger, for the helpers that run outside `apply`'s closure. */
+    let hostLogger
+
+    /**
+     * Register the dictionaries, the styles, and the three surfaces.
+     *
+     * Registration is conditional: the master switch has to remove the chip, the
+     * settings entry and the tab together, and a nav row cannot be removed by
+     * rendering `null` — the settings list is built from the slot ledger itself.
+     */
+    function apply (ctx) {
+      ctx.effect(() => ctx.locale.register(NS, { zh, 'zh-CN': zh, en }), 'team-dispatch: dictionaries')
+      const t = ctx.locale.bind(NS)
+
+      const remote = ctx.remote
+      slotsRef = ctx.slots
+      hostLogger = ctx.logger
+
+      // Projections: the tab's rows come from other plugins' projections, so this
+      // half reads the same store the subagent UI reads. The wiring is optional —
+      // a build without the service still gets a working chip.
+      try {
+        ctx.inject(['sessions'], (scope) => {
+          const sessions = scope.sessions
+          if (sessions === null || typeof sessions !== 'object') return
+          // Where the projection values actually live. The list store carries
+          // them twice: `byId[id].projectionValues` is the older inline copy and
+          // is often empty, while `projectionsBySession[id].values` is what the
+          // host's own subagent views read (dsh-better-sidebar does exactly
+          // this). Read the live map first and only fall back to the inline
+          // copy — reading the wrong one is why spend/cache/turns/steps showed
+          // as em dashes while duration and model — which come from different
+          // projections — still worked.
+          projectionSource =
+            typeof sessions.list?.getSnapshot === 'function'
+              ? (sessionId) => sessions.list.getSnapshot()?.projectionsBySession?.[sessionId]?.values
+              : undefined
+          if (projectionSource === undefined && typeof sessions.projectionValues === 'function') {
+            projectionSource = (sessionId) => sessions.projectionValues(sessionId)
+          }
+          if (projectionSource === undefined && typeof sessions.manager?.projectionValues === 'function') {
+            projectionSource = (sessionId) => sessions.manager.projectionValues(sessionId)
+          }
+          if (projectionSource === undefined && typeof sessions.list?.getSnapshot === 'function') {
+            projectionSource = (sessionId) => sessions.list.getSnapshot()?.byId?.[sessionId]?.projectionValues
+          }
+          if (projectionSource === undefined) return
+          let unsubscribe
+          const cleanup = () => {
+            projectionSource = undefined
+            if (typeof unsubscribe === 'function') unsubscribe()
+          }
+          if (typeof scope.on === 'function') scope.on('dispose', cleanup)
+          const subscribeFn = typeof sessions.list?.subscribe === 'function'
+            ? (listener) => sessions.list.subscribe(listener)
+            : typeof sessions.subscribe === 'function'
+              ? (listener) => sessions.subscribe(listener)
+              : undefined
+          if (subscribeFn === undefined) return
+          unsubscribe = subscribeFn(() => {
+            store.now = Date.now()
+            emit()
+          })
+        })
+      } catch (error) {
+        ctx.logger?.warn?.('team-dispatch: session projections unavailable: %s', describeError(error))
+      }
+
+      // The form's own channel. `configForms.get(<patch id>)` is the entry the host
+      // mounted for this plugin; its `namespace` is the patch id by construction.
+      let formScope
+      let formOwner
+      try {
+        ctx.inject(['configForms'], (owner) => {
+          formOwner = owner
+          if (owner === null || typeof owner !== 'object') return
+          if (typeof owner.configForms?.get !== 'function') return
+          formScope = owner.configForms.get(ENTRY_IDS[0])
+        })
+      } catch (error) {
+        ctx.logger?.warn?.('team-dispatch: config form unavailable: %s', describeError(error))
+      }
+
+      /**
+       * The same `savePatch` contract the shipped plugin pages use: mutate through
+       * the modern remote, accept the returned view, and fail loudly when the value
+       * did not read back — a silent no-op save is worse than an error.
+       */
+      async function savePatch (patch) {
+        const scope = formScope
+        if (scope === undefined) throw new Error(t('err.noNamespace'))
+        const current = typeof scope.getSnapshot === 'function' ? scope.getSnapshot() : { status: 'loading' }
+        if (current.status !== undefined && current.status !== 'ready') throw new Error(t('save.notLoaded'))
+        const modern = formOwner && formOwner.remote && formOwner.remote.settings
+        const ops = Object.entries(patch).map(([field, value]) => ({ op: 'set', path: [field], value }))
+        if (modern && formOwner.configForms) {
+          const response = await modern.mutate(ENTRY_IDS[0], ops, current.revision)
+          if (response.ok) formOwner.configForms.describe().acceptView(response.value)
+          else await formOwner.configForms.describe().load()
+          if (!response.ok) throw new Error(response.error?.message ?? response.error?.code ?? t('save.persistFailed'))
+        } else if (typeof scope.mutate === 'function') {
+          const accepted = await scope.mutate(ops, current.revision)
+          if (!accepted) throw new Error(t('save.persistFailed'))
+        } else {
+          throw new Error(t('save.readonly'))
+        }
+        const value = typeof scope.getSnapshot === 'function' ? (scope.getSnapshot().value ?? {}) : {}
+        const bad = Object.entries(patch).find(([key, next]) => {
+          const got = value[key]
+          return typeof next === 'object' ? JSON.stringify(got) !== JSON.stringify(next) : got !== next
+        })
+        if (bad !== undefined) throw new Error(t('save.persistFailed'))
+        await refresh(remote)
+      }
+
+      /** Register all three surfaces. Idempotent. */
+      function register () {
+        if (registry.registered) return
+        registry.registered = true
+        registry.disposers.push(installStyles())
+
+        try {
+          registry.disposers.push(ctx.slots.inject(SLOT, () => ctx.slots.register({
+            name: SLOT,
+            // A list slot rejects a registration without an id; the order puts this
+            // chip between prompt-enhance (60) and fast-mode (70).
+            id: ENTRY_IDS[0],
+            order: 75,
+            locale: NS,
+            // The composer slot is session-scoped, and the kit calls this factory
+            // with the binding key before the actions object, so the first argument
+            // is the conversation id. It goes out as `chatId`: standard session
+            // props may already own `sessionId`, and a colliding injected prop is a
+            // slot-assembly error.
+            inject: (sessionId) => ({ remote, chatId: typeof sessionId === 'string' ? sessionId : undefined }),
+          }, DispatchChip)))
+        } catch (error) {
+          ctx.logger?.warn?.('team-dispatch: composer chip not registered: %s', describeError(error))
+        }
+
+        try {
+          registry.disposers.push(ctx.slots.inject('settings.section', () => ctx.slots.register({
+            name: 'settings.section',
+            id: ENTRY_IDS[0],
+            order: 40,
+            label: () => t('nav'),
+            locale: NS,
+            inject: () => ({ scope: formScope, savePatch, remote }),
+          }, SettingsSection)))
+        } catch (error) {
+          ctx.logger?.warn?.('team-dispatch: settings section not registered: %s', describeError(error))
+        }
+
+        // The nav row's icon is a *separate* list slot with `only: <row id>`; a
+        // plugin without one falls back to the shell's generic glyph.
+        try {
+          registry.disposers.push(ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+            name: 'settings.section.icon',
+            id: ENTRY_IDS[0],
+            order: 40,
+            locale: NS,
+            inject: () => ({}),
+          }, () => react.createElement(DispatchIcon, { size: 16, state: 'off' }))))
+        } catch (error) {
+          ctx.logger?.warn?.('team-dispatch: settings icon not registered: %s', describeError(error))
+        }
+
+        // One home, and this is it: the strip beside Chat / Trajectory /
+        // Context / Bill / Fleet. A right-sidebar pane was the first attempt and
+        // it was the wrong place — a per-conversation readout belongs in the
+        // strip that switches the conversation's centre column, not in a pane
+        // pinned beside it. Do not add a second surface back: two tables over
+        // one projection drift apart the first time a column changes.
+        try {
+          registry.disposers.push(ctx.slots.inject('conversation.view', () => ctx.slots.register({
+            name: 'conversation.view',
+            id: ENTRY_IDS[0],
+            order: 40,
+            label: () => t('view.label'),
+            locale: NS,
+            inject: (sessionId) => ({ remote, t, sessionId: typeof sessionId === 'string' ? sessionId : undefined }),
+          }, DispatchView)))
+        } catch (error) {
+          ctx.logger?.warn?.('team-dispatch: conversation view not registered: %s', describeError(error))
+        }
+      }
+
+      // Read once to learn the master switch, then keep the three surfaces in step
+      // with it: `enabled: false` must leave no chip, no nav row and no tab.
+      void (async () => {
+        for (const delay of [0, 200, 600, 1500]) {
+          if (delay > 0) await sleep(delay)
+          const ok = await refresh(remote)
+          if (!ok && store.phase === 'absent') continue
+          if (store.phase === 'ready') break
+        }
+        if (store.phase === 'ready' && store.value.enabled === false) {
+          ctx.logger?.info?.('team-dispatch: master switch is off, no client surfaces registered')
+          return
+        }
+        register()
+      })()
+
+      // The master switch can be flipped from the settings page while the composer
+      // is open; re-check on every settings broadcast and add or remove all three.
+      try {
+        ctx.effect(() => ctx.remote.$on('settings/document-updated', () => {
+          void (async () => {
+            await refresh(remote)
+            if (store.phase !== 'ready') return
+            if (store.value.enabled === false) {
+              disposeAll()
+              return
+            }
+            register()
+          })()
+        }), 'team-dispatch: settings broadcast')
+      } catch (error) {
+        ctx.logger?.warn?.('team-dispatch: settings broadcast unavailable: %s', describeError(error))
+      }
+
+      // Close the panel on a click elsewhere or on Escape.
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        const onPointerDown = (event) => {
+          if (!store.panelOpen) return
+          const target = event && event.target
+          if (target && typeof target.closest === 'function' && target.closest('.td-chip') !== null) return
+          store.panelOpen = false
+          emit()
+        }
+        const onKeyDown = (event) => {
+          if (!store.panelOpen || !event || event.key !== 'Escape') return
+          store.panelOpen = false
+          emit()
+        }
+        document.addEventListener('mousedown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown, true)
+        ctx.effect(() => () => {
+          document.removeEventListener('mousedown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown, true)
+        }, 'team-dispatch: panel dismiss')
+      }
+
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const onFocus = () => { void refresh(remote) }
+        window.addEventListener('focus', onFocus)
+        ctx.effect(() => () => window.removeEventListener('focus', onFocus), 'team-dispatch: focus resync')
+      }
+    }
+
+    exports.apply = apply
+    exports.inject = inject
+    // Exposed for the UI unit test, which feeds the same fixtures to this copy and
+    // to `src/ui.js`: the panel and the settings half must agree on what a switch
+    // means, and a drift is a control that looks on and does nothing.
+    exports.__internals = Object.freeze({
+      COLUMNS,
+      COLUMN_FRACTIONS,
+      COLUMN_MIN_PX,
+      ROW_PADDING,
+      COLUMN_GAP,
+      visibleColumns,
+      gridTemplate,
+      formatTokens,
+      formatDuration,
+      formatSpend,
+      cacheHitOf,
+      spendOf,
+      elapsedMs,
+      rowCells,
+      parseChoices,
+      encodeChoices,
+      sanitiseChoices,
+      withOwn,
+      ownChoice,
+      dispatchOnOf,
+      dispatchModeOf,
+      reusePolicyOf,
+      modelChoices,
+      effortChoices,
+      parseRoute,
+      routeLabel,
+      defaultRoute,
+      columnWidths,
+      MODES,
+      PURGE_TIMINGS,
+      pickNamespace,
+      looksLikeThisPlugin,
+      ICON_24,
+      ICON_16,
+    })
+    // The fixture harness renders the real components against a fake remote so the
+    // styles and markup can be photographed without the whole application. It needs
+    // the store (to inject a configuration) and the components themselves; neither
+    // is part of the public surface.
+    exports.__harness = Object.freeze({
+      CSS,
+      store,
+      emit,
+      loadCatalog,
+      readRows,
+      setProjectionSource,
+      routeEditor,
+      disposeAll,
+      registry,
+      DispatchChip,
+      panelNode,
+      SettingsSection,
+      DispatchView,
+      // 夹具要一份与真组件同一来源的字典。手抄副本每加一条文案就漂移一次，
+      // 已经漂过三处（连续派发、meaningfulSubject.desc、两条 modelUnavailable），
+      // 表现出来就是截图里写着旧文案 —— 图看着对，话是假的。
+      dictionaries: { zh, en },
+    })
+    return module.exports
+  },
+})

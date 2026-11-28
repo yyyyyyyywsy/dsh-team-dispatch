@@ -1,0 +1,535 @@
+/**
+ * Per-session dispatch state and the JSONL ledger.
+ *
+ * One snapshot per session tracks whether the task board has been used this
+ * turn, how many tasks were created and completed, which spawns were denied, and
+ * whether serial execution was declared. The ledger is append-only so the user
+ * can answer "did the rule actually fire" after the fact.
+ *
+ * @module dsh-team-dispatch/state
+ */
+
+import { appendFileSync } from 'node:fs'
+
+/** How many sessions to remember before dropping the oldest. */
+const MAX_SESSIONS = 200
+
+/** A fresh snapshot for one session. */
+function emptySnapshot () {
+  return {
+    // Task id → its latest known state. The ledger's counters are derived from
+    // this map rather than incremented, so replaying the same event twice, or
+    // learning a task from both its tool result and its session event, cannot
+    // double count.
+    tasks: new Map(),
+    // Task ids seen claimed, so a re-claim is not double-counted in the ledger.
+    claimed: new Set(),
+    // Whether the session log has been replayed into this snapshot.
+    replayed: false,
+    // Set once a board call came back "unknown tool" for this session.
+    boardMissing: false,
+    // How many spawns were denied in this session.
+    denied: 0,
+    // How many spawns were denied in the current turn.
+    deniedInTurn: 0,
+    // The user turn index this session is on, and the value `deniedInTurn` belongs to.
+    turn: 0,
+    deniedTurn: 0,
+    // A standing serial declaration: { reason, detail, scope } or null.
+    soloAck: null,
+    // Turn index of the last spawn, used by the "keep working" reminder.
+    lastSpawnTurn: -1,
+    // Turn index of the last board mutation, so a new batch resets the nudge.
+    lastBoardTurn: -1,
+    // How many litter nudges were sent this session (cap 2).
+    litterNudges: 0,
+    // Turn index of the last litter nudge.
+    litterNudgedTurn: -1,
+    // Turn index of the last "redispatch" reminder (throttled to one per turn).
+    redispatchNudgedTurn: -1,
+    // Turn index of the last "keep busy" reminder.
+    busyNudgedTurn: -1,
+    // Task ids that completed but are still on the board, waiting for the model
+    // to delete them. A Set so the same id completing twice is one entry.
+    pendingPurge: new Set(),
+    // Task id → how many purge reminders already mentioned it.
+    purgeNudged: new Map(),
+    // Whether the completed tasks already on the board were queued. Once per
+    // process: re-seeding every turn would resurrect a task we gave up on.
+    purgeSeeded: false,
+    // Turn index of the last purge reminder, so one turn cannot nag twice.
+    purgeNudgedTurn: -1,
+    // How many purge batches were given up on in this session.
+    purgeGaveUp: 0,
+  }
+}
+
+/**
+ * The session store.
+ *
+ * Keyed by session id; sessions with no id fall back to a single global key so
+ * a plugin with no session context still cannot bypass the guard by accident.
+ */
+export function createStore () {
+  /** @type {Map<string, ReturnType<typeof emptySnapshot>>} */
+  const sessions = new Map()
+
+  const snapshotFor = (key) => {
+    let snap = sessions.get(key)
+    if (!snap) {
+      snap = emptySnapshot()
+      sessions.set(key, snap)
+      // Bound the map: a long-lived host process sees thousands of sessions and
+      // only the current one is read, so drop the oldest insertion.
+      while (sessions.size > MAX_SESSIONS) {
+        const oldest = sessions.keys().next()
+        if (oldest.done) break
+        sessions.delete(oldest.value)
+      }
+    }
+    return snap
+  }
+
+  return {
+    snapshotFor,
+    /** Forget one session, used when a turn finally completes everything. */
+    drop (key) {
+      sessions.delete(key)
+    },
+    size () {
+      return sessions.size
+    },
+  }
+}
+
+/**
+ * Count the human turns a session has taken.
+ *
+ * `agent/pre-step` carries no turn number, so the boundary has to be derived:
+ * the number of user messages that were not written by a plugin. Plugin notices
+ * (this one's reminders included) must not advance it, or every reminder would
+ * pretend to be a new turn and reset the per-turn caps.
+ *
+ * @param {unknown} messages - `payload.messages`.
+ * @returns {number} how many claimed user messages there are.
+ */
+export function countTurns (messages) {
+  if (!Array.isArray(messages)) return 0
+  let turns = 0
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    if (message.role !== 'user') continue
+    const kind = message.source && typeof message.source === 'object' ? message.source.kind : undefined
+    if (typeof kind === 'string' && kind.startsWith('plugin')) continue
+    turns += 1
+  }
+  return turns
+}
+
+/**
+ * Advance a snapshot to the given turn, resetting the counters that are
+ * per-turn rather than per-session.
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {number} turn - the current human turn index.
+ */
+export function enterTurn (snap, turn) {
+  if (!Number.isFinite(turn) || turn < 0) return
+  // Turns only move forward. A step can report a shorter `messages` array (a
+  // compacted or windowed history), and treating that as "back to turn 0"
+  // would reset the per-turn deny counter — which is exactly the cap that keeps
+  // a model from being locked out.
+  if (turn <= snap.turn) return
+  snap.turn = turn
+  snap.deniedInTurn = 0
+  snap.deniedTurn = turn
+  // A `this_turn` serial declaration expires with the turn that made it; a
+  // `this_session` one survives on purpose.
+  if (snap.soloAck && snap.soloAck.scope === 'turn') snap.soloAck = null
+}
+
+/**
+ * Resolve the session key for a hook payload.
+ *
+ * @param {unknown} agent - `exec.agent` or `payload.agent`.
+ * @returns {string} the session key.
+ */
+export function sessionKey (agent) {
+  const id = agent && typeof agent === 'object' ? agent.id : undefined
+  if (typeof id === 'string' && id !== '') return id
+  const session = agent && typeof agent === 'object' ? agent.session : undefined
+  if (typeof session === 'string' && session !== '') return session
+  const sid = session && typeof session === 'object' ? session.id : undefined
+  return typeof sid === 'string' && sid !== '' ? sid : '__global__'
+}
+
+/**
+ * Whether another tool is admitted for this step.
+ *
+ * `exec.toolSet` is the step's admission. The view is only trusted when it
+ * already contains the tool being executed — that proves the lookup key is the
+ * right one. A view that cannot even see the running tool is a failed lookup,
+ * not evidence that the other tool is missing, and guessing "missing" there
+ * would silently disable the gates.
+ *
+ * @param {unknown} exec - the tool execution.
+ * @param {string} tool - the tool to look for.
+ * @returns {{known: boolean, admitted: boolean}}
+ */
+export function toolAdmitted (exec, tool) {
+  const toolSet = exec && typeof exec === 'object' ? exec.toolSet : undefined
+  if (!toolSet || typeof toolSet !== 'object' || typeof toolSet.view !== 'function') {
+    return { known: false, admitted: true }
+  }
+  try {
+    const scope = exec && exec.agent && typeof exec.agent === 'object' ? exec.agent : undefined
+    const view = toolSet.view(scope)
+    if (!view || typeof view.has !== 'function') return { known: false, admitted: true }
+    const self = exec && typeof exec.name === 'string' ? exec.name : ''
+    if (self === '' || !view.has(self)) return { known: false, admitted: true }
+    return { known: true, admitted: view.has(tool) }
+  } catch {
+    return { known: false, admitted: true }
+  }
+}
+
+/**
+ * Record one task's latest state.
+ *
+ * Called from two places that both describe the same fact — the mutation's tool
+ * result and the session's own `team/task` event — so it must be idempotent.
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {{id?: string, status?: string}} task - the task view.
+ */
+export function noteTask (snap, task) {
+  if (!snap || !task) return
+  const id = typeof task.id === 'string' && task.id !== '' ? task.id : ''
+  if (id === '') return
+  const status = typeof task.status === 'string' ? task.status : ''
+  if (status === '') return
+  const previous = snap.tasks.get(id)
+  const next = { status }
+  // Keep the subject for the purge reminder and the archive row: the reminder
+  // reads better with a name, and an archived task with no title is not worth
+  // keeping. Absent on a `team/task` event that only carries a status change,
+  // so inherit what was already known instead of overwriting with nothing.
+  const subject = typeof task.subject === 'string' && task.subject !== ''
+    ? task.subject
+    : previous && typeof previous.subject === 'string' ? previous.subject : undefined
+  if (subject !== undefined) next.subject = subject
+  snap.tasks.set(id, next)
+}
+
+/**
+ * The tasks still standing on the board.
+ *
+ * The panel and the row list render this instead of the raw map. `taskStats` is
+ * deliberately left alone: `litterNudge` reads `stats.open` to decide whether
+ * work is outstanding, and teaching it about a view filter would change what the
+ * gate means.
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {Array<{id: string, status: string, subject?: string}>}
+ */
+export function openTasks (snap) {
+  const tasks = snap && snap.tasks instanceof Map ? snap.tasks : new Map()
+  const out = []
+  for (const [id, task] of tasks) {
+    if (task.status === 'completed' || task.status === 'deleted') continue
+    out.push({ id, ...task })
+  }
+  return out
+}
+
+/**
+ * The completed tasks the model has not cleaned up yet.
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {Array<{id: string, status: string, subject?: string}>}
+ */
+export function completedTasks (snap) {
+  const tasks = snap && snap.tasks instanceof Map ? snap.tasks : new Map()
+  const out = []
+  for (const [id, task] of tasks) {
+    if (task.status !== 'completed') continue
+    out.push({ id, ...task })
+  }
+  return out
+}
+
+/**
+ * Remember that a task completed and now needs deleting.
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} taskId - the task that just completed.
+ */
+export function notePurge (snap, taskId) {
+  if (!snap || typeof taskId !== 'string' || taskId === '') return
+  if (!(snap.pendingPurge instanceof Set)) snap.pendingPurge = new Set()
+  snap.pendingPurge.add(taskId)
+}
+
+/** Drop a task from the purge queue — either it was deleted, or we gave up. */
+export function clearPurge (snap, taskId) {
+  if (!snap || !(snap.pendingPurge instanceof Set)) return
+  snap.pendingPurge.delete(taskId)
+  if (snap.purgeNudged instanceof Map) snap.purgeNudged.delete(taskId)
+}
+
+/**
+ * How many tasks the board has in each state.
+ *
+ * Derived, not counted: a session that reconnects mid-conversation replays its
+ * own log, and a session that was resumed after a restart has its whole history
+ * there. An incrementing counter would either double count the replay or start
+ * from zero and forget that the board has records — and the latter would make
+ * the dispatch gate reject a session that had already built tasks.
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {{created: number, completed: number, open: number}}
+ */
+export function taskStats (snap) {
+  const tasks = snap && snap.tasks instanceof Map ? snap.tasks : new Map()
+  let completed = 0
+  for (const task of tasks.values()) {
+    if (task.status === 'completed') completed += 1
+  }
+  const created = tasks.size
+  return { created, completed, open: created - completed }
+}
+
+/**
+ * Replay a session's own log into its snapshot.
+ *
+ * The plugin's state lives in the host process, and a headless run is a new
+ * process every time. Without this, resuming a session with `--session-id`
+ * starts with an empty snapshot: the gate would demand a task the session had
+ * already created, and the litter reminder would never fire.
+ *
+ * Only the task/mode events are read — the same ones this plugin already
+ * observes live — so a replay reconstructs exactly the state the live observer
+ * would have produced.
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {unknown} session - the host session (`session.events` / `snapshotEvents`).
+ * @returns {boolean} whether a replay actually happened.
+ */
+export function replaySession (snap, session) {
+  if (!snap || snap.replayed) return false
+  snap.replayed = true
+  if (!session || typeof session !== 'object') return false
+  let events
+  try {
+    if (Array.isArray(session.events)) events = session.events
+    else if (typeof session.snapshotEvents === 'function') events = session.snapshotEvents()
+  } catch {
+    return false
+  }
+  if (!Array.isArray(events)) return false
+  for (const event of events) {
+    applyTeamEvent(snap, event)
+  }
+  return true
+}
+
+
+/**
+ * Fold one session event into the snapshot.
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {unknown} event - a session event.
+ */
+export function applyTeamEvent (snap, event) {
+  if (!snap || !event || typeof event !== 'object') return
+  const data = event.data && typeof event.data === 'object' ? event.data : undefined
+  if (event.type === 'team/mode') {
+    // Team mode is a prerequisite for the board tools to exist at all.
+    snap.boardMissing = !(data && data.enabled === true)
+    return
+  }
+  if (event.type === 'team/task') {
+    const task = data && typeof data === 'object' ? data.task : undefined
+    if (!task || typeof task !== 'object') return
+    // A deleted task is gone from the board, not completed.
+    if (task.status === 'deleted') {
+      snap.tasks.delete(task.id)
+      // Deleting is exactly what the purge reminder asks for, so a delete
+      // retires the entry without waiting for the next turn to notice.
+      clearPurge(snap, task.id)
+    } else {
+      noteTask(snap, task)
+    }
+  }
+}
+
+/**
+ * Queue every task the board already shows as completed.
+ *
+ * Only needed once per process: a resumed session replays its log, and the
+ * earlier process's in-memory queue died with it. Without this the reminder
+ * stops after a restart and completed tasks stay on the board forever — the
+ * opposite of what the setting promises.
+ *
+ * Once per process, not once per turn. A task that was asked about and given up
+ * on is still `completed` on the board, so re-seeding every turn would queue it
+ * again and nag forever — which is exactly what the limit exists to prevent.
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {number} how many ids were queued.
+ */
+export function seedPurgeFromBoard (snap) {
+  if (!snap || snap.purgeSeeded) return 0
+  snap.purgeSeeded = true
+  if (!(snap.pendingPurge instanceof Set)) snap.pendingPurge = new Set()
+  let queued = 0
+  for (const task of completedTasks(snap)) {
+    if (snap.pendingPurge.has(task.id)) continue
+    snap.pendingPurge.add(task.id)
+    queued += 1
+  }
+  return queued
+}
+
+/**
+ * Whether a tool result says the tool does not exist in this session.
+ *
+ * The board tools are only registered while the session's Team mode is on, so a
+ * call to one on a Team-off session fails as an unknown tool. That failure is
+ * the only reliable evidence from inside a tool hook that the board is not
+ * there — and demanding a tool the session cannot call would block every honest
+ * dispatch.
+ *
+ * @param {unknown} result - the `tools/post-execute` result.
+ * @returns {boolean}
+ */
+export function looksLikeUnknownTool (result) {
+  if (!result || typeof result !== 'object') return false
+  const code = result.error && typeof result.error === 'object' ? result.error.code : undefined
+  if (typeof code === 'string' && /UNKNOWN_TOOL|UNKNOWN TOOL|NOT_FOUND/i.test(code)) return true
+  const text = []
+  const walk = (value, depth) => {
+    if (depth > 3 || value === null || value === undefined) return
+    if (typeof value === 'string') { text.push(value); return }
+    if (Array.isArray(value)) { for (const item of value) walk(item, depth + 1); return }
+    if (typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) {
+        if (key === 'content' || key === 'text' || key === 'message' || key === 'error') walk(item, depth + 1)
+      }
+    }
+  }
+  walk(result, 0)
+  return /unknown tool|未注册|not a known tool/i.test(text.join(' '))
+}
+
+/**
+ * The tool's arguments, whether the host handed over an object or raw JSON.
+ *
+ * @param {unknown} exec - the tool execution.
+ * @returns {object} a plain object; empty when the arguments cannot be read.
+ */
+export function readArguments (exec) {
+  const args = exec && typeof exec === 'object' ? exec.arguments : undefined
+  if (args && typeof args === 'object' && !Array.isArray(args)) return args
+  if (typeof args === 'string' && args !== '') {
+    try {
+      const parsed = JSON.parse(args)
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+    } catch {
+      return {}
+    }
+  }
+  return {}
+}
+
+/** The tool name of an execution, or an empty string. */
+export function toolName (exec) {
+  const name = exec && typeof exec === 'object' ? exec.name : undefined
+  return typeof name === 'string' ? name : ''
+}
+
+/**
+ * Read a task status out of a tool result, tolerating every shape the host
+ * might use.
+ *
+ * The board returns a task view with `status` and `revision`. A result that
+ * cannot be parsed simply contributes nothing: a ledger line is worth less than
+ * the step it would break.
+ *
+ * @param {unknown} result - the `tools/post-execute` result.
+ * @returns {{status: string, id: string} | null}
+ */
+export function readTaskView (result) {
+  if (!result || typeof result !== 'object') return null
+  if (result.isError === true) return null
+  const candidates = []
+  if (result.structured !== undefined) candidates.push(result.structured)
+  if (result.value !== undefined) candidates.push(result.value)
+  if (result.output !== undefined) candidates.push(result.output)
+  const content = Array.isArray(result.content) ? result.content : []
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue
+    if (typeof block.text === 'string' && block.text.trim() !== '') {
+      try {
+        candidates.push(JSON.parse(block.text))
+      } catch {
+        // Not JSON: nothing to read from this block.
+      }
+    }
+    if (block.json !== undefined) candidates.push(block.json)
+  }
+  for (const candidate of candidates) {
+    const view = unwrapTaskView(candidate)
+    if (view) return view
+  }
+  return null
+}
+
+/**
+ * Accept a task view whether it is bare, wrapped in `{ task }`, or wrapped in a
+ * page (`{ tasks: [...] }`) whose first entry is the mutation's own result.
+ *
+ * @param {unknown} value - a candidate payload.
+ * @returns {{status: string, id: string} | null}
+ */
+function unwrapTaskView (value) {
+  if (!value || typeof value !== 'object') return null
+  if (typeof value.status === 'string' && value.status !== '') {
+    return { status: value.status, id: typeof value.id === 'string' ? value.id : '' }
+  }
+  if (value.task && typeof value.task === 'object') return unwrapTaskView(value.task)
+  if (Array.isArray(value.tasks) && value.tasks.length > 0) {
+    for (const task of value.tasks) {
+      const view = unwrapTaskView(task)
+      if (view) return view
+    }
+  }
+  return null
+}
+
+/**
+ * The append-only ledger.
+ *
+ * One JSON object per line. Writes are best-effort: a ledger that cannot be
+ * written must never fail the tool call it describes.
+ *
+ * @param {{path: () => string, enabled: () => boolean, logger?: object}} options
+ */
+export function createLedger ({ path, enabled, logger }) {
+  return {
+    /**
+     * @param {object} entry - fields to record; `ts` is added here.
+     */
+    write (entry) {
+      try {
+        if (!enabled()) return
+        const target = path()
+        if (typeof target !== 'string' || target === '') return
+        appendFileSync(target, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`)
+      } catch (error) {
+        logger?.warn?.('[team-dispatch] ledger write failed: %s', String(error?.message ?? error))
+      }
+    },
+  }
+}
+

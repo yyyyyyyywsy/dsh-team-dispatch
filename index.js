@@ -1,0 +1,843 @@
+/**
+ * dsh-team-dispatch: makes the agent-team dispatch rules unbypassable.
+ *
+ * Dispatch discipline usually lives in a prompt file, where it is advice the
+ * model can skip. Here it is two mechanisms that do not depend on cooperation:
+ *
+ * 1. A system prompt section (`team-dispatch:protocol`, order 210) the model
+ *    reads on every request.
+ * 2. `tools/pre-execute` refusals for the four mechanical preconditions —
+ *    spawning without a task board, creating a task without write scopes,
+ *    claiming without a revision, and leaving tasks half-finished.
+ *
+ * What it deliberately does NOT do: judge whether a task deserves a team. The
+ * plugin has no information for that, and a wrong call there would block honest
+ * work. Every gate checks a precondition that is either present or absent.
+ *
+ * Failures are never fatal: every hook body is wrapped, and a caught error calls
+ * `next()` — a diagnostic must never break a request.
+ *
+ * @module dsh-team-dispatch
+ */
+
+import { randomUUID } from 'node:crypto'
+
+import {
+  CODE,
+  PROTOCOL_ORDER,
+  PROTOCOL_SECTION,
+  SERIAL_REASON_CODES,
+  buildDispatchAddendum,
+  buildProtocolText,
+} from './src/protocol.js'
+import {
+  DEFAULTS,
+  DEFAULT_BACKUP,
+  DEFAULT_METRICS,
+  DEFAULT_ROSTER,
+  DISPATCH_MODES,
+  FORM_FIELDS,
+  MODEL_FOLLOW,
+  agentRouteFor,
+  configOverridesFor,
+  dispatchModeFor,
+  dispatchOn,
+  plainConfig,
+  resolveConfig,
+} from './src/config.js'
+import {
+  createLedger,
+  createStore,
+  countTurns,
+  enterTurn,
+  applyTeamEvent,
+  clearPurge,
+  completedTasks,
+  notePurge,
+  noteTask,
+  readArguments,
+  readTaskView,
+  replaySession,
+  seedPurgeFromBoard,
+  sessionKey,
+  taskStats,
+  looksLikeUnknownTool,
+  toolAdmitted,
+  toolName,
+} from './src/state.js'
+import {
+  BOARD_CREATE,
+  BOARD_UPDATE,
+  SPAWN_TOOLS,
+  decideSerialAck,
+  decideSpawn,
+  decideTaskCreate,
+  decideTaskUpdate,
+  litterNudge,
+  purgeNudge,
+  redispatchNudge,
+} from './src/guard.js'
+import { createRoster, rosterRows } from './src/roster.js'
+import { TOOL_NAMES, buildTools } from './src/tools.js'
+
+const TAG = '[team-dispatch]'
+
+export const name = 'team-dispatch'
+
+export const inject = ['tools', 'systemPrompt']
+
+/** Where the panel reads "what is this agent doing now". */
+const ROSTER_ROUTE = '/api/team-dispatch/roster'
+
+/** The roster changes only when a tool appends; a longer window would show stale rows. */
+const ROSTER_CACHE_MS = 2000
+
+/** Every message this plugin writes is attributed to itself. */
+const PLUGIN_SOURCE = Object.freeze({ kind: 'plugin:team-dispatch' })
+
+/** The host truncates a folded notice at this many characters. */
+const SUMMARY_MAX = 120
+
+/**
+ * The settings-page schema.
+ *
+ * The Loader reads `Config` off this module to validate the patch and to project
+ * the form into the Web UI. Built lazily so a host without schemastery still
+ * loads the plugin.
+ *
+ * Every field a form shows is `.volatile()`: that is what puts it in the
+ * projected form *and* what lets an edit reach the running fiber instead of
+ * forcing a remount. A non-volatile field is invisible in the form —
+ * `describe()` projects through `volatileForm()`, which keeps only volatile
+ * nodes, and `update()` refuses the path with "is not volatile". That is why the
+ * three path fields, unmarked in the previous release, never appeared anywhere.
+ *
+ * @returns {object|undefined}
+ */
+function loadConfigSchema () {
+  try {
+    // Kept dynamic on purpose: a static import would make the whole plugin fail
+    // to load on a host where the schema package is not resolvable.
+    const module = requireSchemastery()
+    if (!module) return undefined
+    const z = module.default ?? module
+    return z.object({
+      // ---- group 1: dispatch policy ------------------------------------
+      enabled: z.boolean().default(DEFAULTS.enabled).volatile().description(
+        '总开关 / Master switch: 关闭时不注入协议段，所有钩子直接放行，工具栏图标、设置页条目、侧栏 tab 同时消失。',
+      ),
+      mode: z.union([z.const('enforce'), z.const('warn')]).default('enforce').volatile()
+        .description(
+          '工作模式: enforce 拒绝不合规的派发；warn 只记账不拒绝（用于观察）。要彻底停用请用插件列表里的开关。',
+        ),
+      defaultDispatchOn: z.boolean().default(DEFAULTS.defaultDispatchOn).volatile().description(
+        '新会话的派发开关初值 / Initial dispatch switch for a conversation with no choice of its own.',
+      ),
+      dispatchMode: z.union([z.const('A'), z.const('B')]).default(DEFAULTS.dispatchMode).volatile().description(
+        '派发模式 / Dispatch stance: A 全部派给团队、主代理只做拆解与汇总；B 主代理与团队都分配（主代理也占一条 owner 任务）。写在协议段里，每次请求重新装配，切换即时生效。',
+      ),
+      reusePolicy: z.union([z.const('reuse'), z.const('new')]).default(DEFAULTS.reusePolicy)
+        .volatile().description(
+          '怎么选执行者 / How a task picks its executor: reuse 优先唤醒花名册里职责重叠的老代理；new 每次都新派。',
+        ),
+      sessions: z.string().default('').volatile().description(
+        '会话级覆盖（插件自动维护，请勿手动编辑）/ Per-session overrides: {"sessionId":{"dispatchOn":true,"dispatchMode":"A"}}。派发开关与模式写这里，所以刷新或重开都记得。',
+      ),
+      // ---- group 2: subagent runtime -----------------------------------
+      subagentModel: z.string().default(MODEL_FOLLOW).volatile().description(
+        '子代理默认模型 / Default subagent model. `same` 表示跟随主对话；具体值只能作为期望值写进 prompt 与台账（宿主在 tools/pre-execute 之前就深冻结了参数）。',
+      ),
+      subagentReasoning: z.string().default(MODEL_FOLLOW).volatile().description(
+        '子代理默认推理强度 / Default subagent reasoning effort. `same` 表示跟随主对话。',
+      ),
+      subagentGoalMode: z.boolean().default(DEFAULTS.subagentGoalMode).volatile().description(
+        '为子代理开启目标模式 / Prepend a goal-mode instruction to every dispatched prompt.',
+      ),
+      meaningfulSubject: z.boolean().default(DEFAULTS.meaningfulSubject).volatile().description(
+        '要求子代理用有意义的名字 / Require dispatched subagents to be named for what they do, not t1/t2.',
+      ),
+      maxBlockedPerTurn: z.number().default(DEFAULTS.maxBlockedPerTurn).min(0).volatile().description(
+        '每轮拦截上限 / Deny ceiling per turn: 超过就放行并记账，防止把任务锁死。',
+      ),
+      litterNudges: z.boolean().default(DEFAULTS.litterNudges).volatile().description(
+        '烂尾催收提醒 / Remind when tasks are left open.',
+      ),
+      redispatchNudge: z.boolean().default(DEFAULTS.redispatchNudge).volatile().description(
+        '回报后重新派发提醒 / Remind the lead to judge the result and dispatch the next batch.',
+      ),
+      resumeInterrupted: z.boolean().default(DEFAULTS.resumeInterrupted).volatile().description(
+        '子代理中断后先救它 / When a subagent stops on an error, message it to carry on instead of taking the work back. 关掉则由主对话接手剩余工作。',
+      ),
+      // ---- group 3: files and ledger -----------------------------------
+      rosterPath: z.string().default(DEFAULT_ROSTER).volatile().description('花名册路径 / Roster path.'),
+      metricsPath: z.string().default(DEFAULT_METRICS).volatile().description('调度台账路径 / Ledger path (JSONL).'),
+      rosterBackupDir: z.string().default(DEFAULT_BACKUP).volatile().description(
+        '花名册备份目录 / Where the pre-append roster copy goes.',
+      ),
+      // ---- group 4: completed-task cleanup ------------------------------
+      autoPurgeCompleted: z.boolean().default(DEFAULTS.autoPurgeCompleted).volatile().description(
+        '自动清理已完成任务 / Ask the model to delete a task once it completes. 关闭就始终保留在板上。',
+      ),
+      purgeTiming: z.union([z.const('next-turn'), z.const('immediate'), z.const('off')])
+        .default(DEFAULTS.purgeTiming).volatile().description(
+          '催删时机 / When to ask: next-turn 下一轮开始时提；immediate 完成那一步之后立刻提；off 只靠 prompt 里那条规矩。',
+        ),
+      purgeNudgeLimit: z.number().default(DEFAULTS.purgeNudgeLimit).min(0).volatile().description(
+        '同一条任务最多催几次 / How many times one task may be mentioned before giving up. 0 表示只是记录不催。',
+      ),
+      showCompletedInPanel: z.boolean().default(DEFAULTS.showCompletedInPanel).volatile().description(
+        '面板里显示已完成任务 / Keep completed rows visible in the subagent list (greyed out at the bottom).',
+      ),
+      purgeArchive: z.boolean().default(DEFAULTS.purgeArchive).volatile().description(
+        '删前留档 / Write the full task record to the ledger before it is deleted, so the audit trail survives.',
+      ),
+    })
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read `@deepseek-ai/schemastery` without a static import.
+ *
+ * A plugin installed into a profile resolves the host's copy from the profile's
+ * own node_modules, which is one level above this package.
+ *
+ * @returns {object|null}
+ */
+let schemasteryCache
+function requireSchemastery () {
+  if (schemasteryCache !== undefined) return schemasteryCache
+  try {
+    const { createRequire } = process.getBuiltinModule('node:module')
+    schemasteryCache = createRequire(import.meta.url)('@deepseek-ai/schemastery')
+  } catch {
+    schemasteryCache = null
+  }
+  return schemasteryCache
+}
+
+export const Config = loadConfigSchema()
+
+/**
+ * Build a plugin-owned notice message.
+ *
+ * Session format v4 refuses a bare `kind: 'plugin'` source, so the kind is
+ * `plugin:<name>`. The shape mirrors the host's user message: an id, `role:
+ * 'user'`, one text block, and a source the UI folds instead of attributing to
+ * the user.
+ *
+ * @param {string} text - the model-visible body.
+ * @param {string} [summary] - the folded one-liner.
+ * @returns {object} a frozen message.
+ */
+function createNoticeMessage (text, summary) {
+  const folded = summary ?? (text.length <= SUMMARY_MAX ? text : `${text.slice(0, SUMMARY_MAX - 1)}…`)
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    content: Object.freeze([Object.freeze({ type: 'text', text })]),
+    source: Object.freeze({ ...PLUGIN_SOURCE, form: 'notice', summary: folded }),
+  })
+}
+
+/**
+ * Insert notices right after the last claimed message.
+ *
+ * Appending them at the end would split the tool-call group the step just
+ * produced; the claimed messages are the ones the model already saw, so the
+ * notices land between them and the new step.
+ *
+ * @param {unknown[]} messages - the decision's message list.
+ * @param {unknown[]} claimed - the messages the model has already been given.
+ * @param {object[]} notices - the messages to insert.
+ * @returns {unknown[]}
+ */
+function insertAfterClaimed (messages, claimed, notices) {
+  const list = Array.isArray(messages) ? messages : []
+  if (notices.length === 0) return list
+  const known = Array.isArray(claimed) ? claimed : []
+  let index = -1
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (known.includes(list[i])) {
+      index = i
+      break
+    }
+  }
+  if (index < 0) return [...list, ...notices]
+  return [...list.slice(0, index + 1), ...notices, ...list.slice(index + 1)]
+}
+
+/**
+ * Mount the plugin.
+ *
+ * @param {object} ctx - the row's cordis context.
+ * @param {object} [rawConfig] - the row's config.
+ */
+export function apply (ctx, rawConfig) {
+  // Re-resolved on every request, never frozen at mount. The settings page
+  // patches fields into this running fiber, and a snapshot taken here is exactly
+  // how a switch silently does nothing until the next restart. The per-session
+  // layer rides on top of the same read, so a conversation's own choice wins
+  // over the shared default field by field.
+  const cfgFor = (sessionId) => resolveConfig(rawConfig, configOverridesFor(rawConfig, sessionId))
+  const config = cfgFor()
+
+  if (!config.enabled) {
+    ctx.logger?.info?.('%s disabled (enabled=%s mode=%s): nothing registered', TAG, config.enabled, config.mode)
+    return
+  }
+
+  const store = createStore()
+  const ledgerWriter = createLedger({
+    path: () => cfgFor().metricsPath,
+    enabled: () => {
+      const live = cfgFor()
+      return live.enabled
+    },
+    logger: ctx.logger,
+  })
+  const ledger = (entry) => ledgerWriter.write(entry)
+  const roster = createRoster({
+    path: () => cfgFor().rosterPath,
+    backupDir: () => cfgFor().rosterBackupDir,
+  })
+
+  // Which session last received a spawn result, so "redispatch" can fire once.
+  const spawnResultTurn = new Map()
+
+  // ---------------------------------------------------------------------
+  // Resolving "which conversation is this?" for a subagent.
+  //
+  // A subagent's own id is a bare UUID with no `sessions` entry, so resolving
+  // its config from the id alone reads the shared default and silently ignores
+  // the conversation the work belongs to — which is why a session that had the
+  // switch turned off could still get the rules, and one that had it on could
+  // miss them. `dsh-subagent` writes `header.parentSession` on every session it
+  // creates, always together with `origin: 'subagent'`, so the walk climbs that
+  // field until it reaches a header a panel write can actually reach.
+  //
+  // `visited` terminates a cycle; an unreadable header ends the walk at the last
+  // id found rather than throwing. A fork carries no `origin` at all (the host
+  // rejects any value other than 'subagent'), so it stops its own chain and
+  // keeps resolving exactly as before.
+  // ---------------------------------------------------------------------
+  const headerOf = (agent) => {
+    const header = agent && typeof agent === 'object' ? agent.session?.header : undefined
+    return header && typeof header === 'object' ? header : undefined
+  }
+  const headerOfSession = (id) => {
+    try {
+      return headerOf(ctx.get('agents')?.get(id))
+    } catch {
+      return undefined
+    }
+  }
+  const parentSessionOf = (agent) => {
+    let header = headerOf(agent)
+    if (header === undefined) return undefined
+    const visited = new Set()
+    let resolved
+    while (header.origin === 'subagent') {
+      const parentId = header.parentSession
+      if (typeof parentId !== 'string' || parentId === '' || visited.has(parentId)) break
+      visited.add(parentId)
+      resolved = parentId
+      const parent = headerOfSession(parentId)
+      if (parent === undefined) break
+      header = parent
+    }
+    return resolved
+  }
+  /** The config this agent's work should read: its own entry, else its parent's. */
+  const cfgForAgent = (agent) => {
+    const key = sessionKey(agent)
+    const parent = parentSessionOf(agent)
+    if (parent === undefined) return cfgFor(key)
+    return resolveConfig(rawConfig, configOverridesFor(rawConfig, key) ?? configOverridesFor(rawConfig, parent))
+  }
+  /**
+   * The conversation id whose switches this agent obeys.
+   *
+   * A subagent has no entry of its own, so `dispatchOn` on its bare UUID always
+   * reads the shared default — which makes "this conversation is off" a lie for
+   * every subagent it dispatched. The parent id is the id a panel write can
+   * reach, so it is the one to ask.
+   */
+  const switchKeyOf = (agent) => parentSessionOf(agent) ?? sessionKey(agent)
+
+  // ---------------------------------------------------------------------
+  // The protocol section. An empty string is how a section switches off: the
+  // assembler drops it, so an off plugin costs no prompt tokens at all.
+  //
+  // The callback's context is `assembleContextFor(agent, signal)` — `{agent,
+  // scope, signal}` — and `agent` is what gives the conversation id. This is the
+  // only place a per-conversation off switch can turn the prompt text off,
+  // because the section is assembled once per request with that context.
+  //
+  // Everything the text says is resolved here, on every assembly, from the live
+  // config. That is what makes a settings change land on the very next request
+  // instead of the next restart: a constant string would be a snapshot, and a
+  // snapshot is how a switch looks broken.
+  // ---------------------------------------------------------------------
+  try {
+    ctx.inject(['systemPrompt'], (child) => {
+      child.effect(() => child.systemPrompt.section({
+        name: PROTOCOL_SECTION,
+        order: PROTOCOL_ORDER,
+        text: (context) => {
+          try {
+            const scope = context && typeof context === 'object' ? (context.agent ?? context.scope) : undefined
+            if (!dispatchOn(rawConfig, switchKeyOf(scope))) return ''
+            const live = cfgForAgent(scope)
+            if (!live.enabled) return ''
+            return buildProtocolText({
+              reusePolicy: live.reusePolicy,
+              resume: live.resumeInterrupted,
+              litterNudges: live.litterNudges,
+              purgeNudges: live.autoPurgeCompleted !== false && live.purgeTiming !== 'off',
+              maxBlockedPerTurn: live.maxBlockedPerTurn,
+            }) + buildDispatchAddendum({
+              goalMode: live.subagentGoalMode,
+              meaningfulSubject: live.meaningfulSubject,
+              model: live.subagentModel,
+              reasoning: live.subagentReasoning,
+              mode: dispatchModeFor(rawConfig, switchKeyOf(scope)),
+            })
+          } catch {
+            return ''
+          }
+        },
+      }), 'team-dispatch: protocol section')
+      ctx.logger?.info?.('%s protocol section registered at order %d (rendered per request)', TAG, PROTOCOL_ORDER)
+    })
+  } catch (error) {
+    ctx.logger?.warn?.('%s protocol section not registered: %s', TAG, String(error?.message ?? error))
+  }
+
+  // ---------------------------------------------------------------------
+  // The two tools. Registered through `ctx.inject(['tools'])` so the row loads
+  // even when the tool service is not mounted yet.
+  // ---------------------------------------------------------------------
+  try {
+    ctx.inject(['tools'], (child) => {
+      const definitions = buildTools({
+        roster,
+        store,
+        ledger: (entry, cfg) => ledger({ ...entry, mode: cfg.mode }),
+        cfgFor,
+        sessionKey,
+      })
+      for (const definition of definitions) {
+        child.effect(() => child.tools.register(definition), `team-dispatch: ${definition.name}`)
+      }
+      ctx.logger?.info?.('%s tools registered: %s', TAG, definitions.map((d) => d.name).join(', '))
+    })
+  } catch (error) {
+    ctx.logger?.warn?.('%s tools not registered: %s', TAG, String(error?.message ?? error))
+  }
+
+  // ---------------------------------------------------------------------
+  // Read-only roster route. The panel shows each agent's spawn label, which is
+  // frozen at create time and lies as soon as the agent is reused; the last
+  // column of the roster file is the only thing that moves, and only this side
+  // can read it. Two seconds of cache: a reused agent's new job should show up
+  // on the next look, but a panel that re-reads on every render should not hit
+  // the disk each time.
+  // ---------------------------------------------------------------------
+  let rosterCache = { at: 0, body: null }
+  try {
+    ctx.inject(['connection'], (child) => {
+      child.effect(() => child.connection.fetch.register({
+        path: ROSTER_ROUTE,
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: () => {
+          try {
+            const now = Date.now()
+            if (rosterCache.body !== null && now - rosterCache.at < ROSTER_CACHE_MS) {
+              return Response.json(rosterCache.body)
+            }
+            // readRoster treats a missing file as an empty roster, so no error
+            // path is needed for "never registered anything yet".
+            const body = { ok: true, records: rosterRows(cfgFor().rosterPath) }
+            rosterCache = { at: now, body }
+            return Response.json(body)
+          } catch (error) {
+            return Response.json({ ok: false, error: String(error?.message ?? error) }, { status: 500 })
+          }
+        },
+      }), 'team-dispatch: roster route')
+      ctx.logger?.info?.('%s roster route registered at %s', TAG, ROSTER_ROUTE)
+    })
+  } catch (error) {
+    ctx.logger?.warn?.('%s roster route not registered: %s', TAG, String(error?.message ?? error))
+  }
+
+  // ---------------------------------------------------------------------
+  // Gate hook: the one place a tool call can be refused.
+  // ---------------------------------------------------------------------
+  ctx.on('tools/pre-execute', async (exec, next) => {
+    try {
+      const tool = toolName(exec)
+      const key = sessionKey(exec?.agent)
+      // The per-conversation dispatch switch is the first thing consulted: when
+      // it is off, none of the four gates may fire, or the switch would be a lie.
+      // This is a read of the same config layer, not a new gate.
+      //
+      // The switch and the settings are asked on the *conversation* the work
+      // belongs to, not on the agent's bare UUID: a subagent has no entry of its
+      // own, so asking its own id is how a session that is switched off still
+      // gets gated. `key` stays the agent's own id below, because the snapshot
+      // (turn counters, board state) really is per session.
+      if (!dispatchOn(rawConfig, switchKeyOf(exec?.agent))) return next()
+
+      const live = cfgForAgent(exec?.agent)
+      if (!live.enabled) return next()
+
+      const snap = store.snapshotFor(key)
+      const args = readArguments(exec)
+      // Same reason as in pre-step, and this is the call that matters most: on a
+      // resumed session the first thing the model may do is spawn, and denying
+      // it for "no task record" when the log has one would be a false refusal.
+      replaySession(snap, exec?.agent?.session)
+
+      if (SPAWN_TOOLS.has(tool)) {
+        // A session with Team mode off has no board tools at all, so demanding
+        // one would be unsatisfiable. Two independent proofs of absence: a known
+        // step admission without the board tool, or a prior board call that came
+        // back "unknown tool" in this session.
+        const admission = toolAdmitted(exec, BOARD_CREATE)
+        const boardAvailable = !snap.boardMissing && !(admission.known && !admission.admitted)
+        const decision = decideSpawn({
+          snap,
+          cfg: live,
+          tool,
+          owner: typeof args.name === 'string' ? args.name : undefined,
+          boardAvailable,
+        })
+        // Only a call that actually went out counts as a dispatch. A denied one
+        // did not put anyone to work, and counting it would suppress the
+        // "tasks left open" reminder for the rest of the turn.
+        if (decision.kind !== 'deny') snap.lastSpawnTurn = snap.turn
+        if (decision.kind === 'deny') {
+          // `warn` mode never blocks: it records what would have been refused,
+          // which is how the user measures the rule before trusting it.
+          if (live.mode === 'warn') {
+            ledger({
+              session: key, turn: snap.turn, step: exec?.step, event: 'deny', mode: 'warn',
+              tool, taskBoard: taskStats(snap).created, code: decision.code, reason: decision.reason,
+            })
+            return next()
+          }
+          snap.denied += 1
+          snap.deniedInTurn += 1
+          ledger({
+            session: key, turn: snap.turn, step: exec?.step, event: 'deny',
+            tool, taskBoard: taskStats(snap).created, code: decision.code, reason: decision.reason,
+          })
+          return { kind: 'deny', reason: decision.reason, info: { code: decision.code } }
+        }
+        ledger({
+          session: key, turn: snap.turn, step: exec?.step, event: decision.event,
+          tool, taskBoard: taskStats(snap).created, owner: decision.owner, reason: decision.reason,
+          ...decision.kind === 'allow-over-cap' ? { code: 'TEAM_DENY_CAP_REACHED' } : {},
+        })
+        return next()
+      }
+
+      if (tool === BOARD_CREATE) {
+        const decision = decideTaskCreate({ args })
+        if (decision.kind === 'deny') {
+          if (live.mode === 'warn') {
+            ledger({
+              session: key, turn: snap.turn, step: exec?.step, event: 'deny', mode: 'warn',
+              tool, taskBoard: taskStats(snap).created, code: decision.info.code, reason: decision.reason,
+            })
+            return next()
+          }
+          ledger({
+            session: key, turn: snap.turn, step: exec?.step, event: 'deny',
+            tool, taskBoard: taskStats(snap).created, code: decision.info.code, reason: decision.reason,
+          })
+          return { kind: 'deny', reason: decision.reason, info: decision.info }
+        }
+        return next()
+      }
+
+      if (tool === BOARD_UPDATE) {
+        const decision = decideTaskUpdate({ args })
+        if (decision.kind === 'deny') {
+          if (live.mode === 'warn') {
+            ledger({
+              session: key, turn: snap.turn, step: exec?.step, event: 'deny', mode: 'warn',
+              tool, taskBoard: taskStats(snap).created, code: decision.info.code, reason: decision.reason,
+            })
+            return next()
+          }
+          ledger({
+            session: key, turn: snap.turn, step: exec?.step, event: 'deny',
+            tool, taskBoard: taskStats(snap).created, code: decision.info.code, reason: decision.reason,
+          })
+          return { kind: 'deny', reason: decision.reason, info: decision.info }
+        }
+        return next()
+      }
+
+      return next()
+    } catch (error) {
+      // A guard bug must never block a call it does not understand.
+      ctx.logger?.warn?.('%s pre-execute skipped: %s', TAG, String(error?.message ?? error))
+      return next()
+    }
+  })
+
+  // ---------------------------------------------------------------------
+  // Observation hook: accumulate the board's own numbers from its results, and
+  // note that a spawn came back so the next step can ask for a re-dispatch.
+  // ---------------------------------------------------------------------
+  ctx.on('tools/post-execute', async (exec, result, next) => {
+    try {
+      const tool = toolName(exec)
+      const key = sessionKey(exec?.agent)
+      if (!dispatchOn(rawConfig, switchKeyOf(exec?.agent))) return next()
+      const live = cfgForAgent(exec?.agent)
+      if (!live.enabled) return next()
+
+      const snap = store.snapshotFor(key)
+
+      // A board call that fails as "unknown tool" is the other proof that the
+      // board is not mounted in this session (Team mode off). Remember it, so
+      // the spawn gate stops demanding a tool that cannot be called.
+      if ((tool === BOARD_CREATE || tool === BOARD_UPDATE || tool === 'team_task_list' || tool === 'team_task_get')
+        && looksLikeUnknownTool(result)) {
+        snap.boardMissing = true
+        ledger({
+          session: key, turn: snap.turn, event: 'board_missing',
+          tool, taskBoard: taskStats(snap).created, reason: 'unknown-tool',
+        })
+        return next()
+      }
+
+      if (tool === BOARD_CREATE) {
+        const view = readTaskView(result)
+        // A result that cannot be parsed simply contributes nothing: a ledger
+        // line is worth less than the step it would break.
+        if (view) {
+          noteTask(snap, view)
+          snap.lastBoardTurn = snap.turn
+          ledger({
+            session: key, turn: snap.turn, event: 'task_created',
+            tool, taskBoard: taskStats(snap).created, reason: view.id,
+          })
+        }
+      } else if (tool === BOARD_UPDATE) {
+        const view = readTaskView(result)
+        const action = readArguments(exec).action
+        if (view) {
+          const before = snap.tasks.get(view.id)
+          noteTask(snap, view)
+          if (view.status === 'completed' && action === 'complete' && (!before || before.status !== 'completed')) {
+            snap.lastBoardTurn = snap.turn
+            // Completing does not remove the row, so queue it for the reminder.
+            // The action stays `complete` in the log: rewriting it into `delete`
+            // would zero out `taskStats().completed` and take the audit trail
+            // with it. The model is asked to delete; it is never overruled.
+            const completedId = view.id !== '' ? view.id : String(readArguments(exec).task_id ?? '')
+            if (live.autoPurgeCompleted && live.purgeTiming !== 'off' && completedId !== '') {
+              notePurge(snap, completedId)
+              if (live.purgeArchive) {
+                ledger({
+                  session: key, turn: snap.turn, event: 'purge:archived',
+                  tool, taskBoard: taskStats(snap).created, reason: completedId,
+                  subject: snap.tasks.get(completedId)?.subject,
+                })
+              }
+            }
+            ledger({
+              session: key, turn: snap.turn, event: 'task_completed',
+              tool, taskBoard: taskStats(snap).created, reason: view.id,
+            })
+          } else if (action === 'claim') {
+            // The view sometimes omits the id on a mutation result; the call's
+            // own arguments always carry it.
+            const taskId = view.id !== '' ? view.id : String(readArguments(exec).task_id ?? '')
+            if (taskId !== '' && !snap.claimed.has(taskId)) {
+              snap.claimed.add(taskId)
+              ledger({
+                session: key, turn: snap.turn, event: 'task_claimed',
+                tool, taskBoard: taskStats(snap).created, owner: taskId,
+              })
+            }
+          } else if (action === 'delete') {
+            // Deleted is the answer the reminder was asking for.
+            clearPurge(snap, view.id !== '' ? view.id : String(readArguments(exec).task_id ?? ''))
+          }
+        }
+      } else if (SPAWN_TOOLS.has(tool)) {
+        spawnResultTurn.set(key, snap.turn)
+        // What the dispatch *asked* for. The host deep-freezes a call's arguments
+        // before the gate runs, so neither the route nor the prompt can be
+        // rewritten from here; the honest record is the request, and the protocol
+        // addendum is what tells the lead to put it in the prompt itself.
+        const args = readArguments(exec)
+        const owner = typeof args.name === 'string' ? args.name : undefined
+        const route = agentRouteFor(rawConfig, key, owner) ?? {
+          model: live.subagentModel,
+          reasoning: live.subagentReasoning,
+        }
+        ledger({
+          session: key, turn: snap.turn, event: 'dispatch',
+          tool, taskBoard: taskStats(snap).created, owner,
+          requestedModel: route.model, requestedReasoning: route.reasoning,
+          goalMode: live.subagentGoalMode === true,
+          meaningfulSubject: live.meaningfulSubject !== false,
+          dispatchMode: dispatchModeFor(rawConfig, key),
+        })
+      }
+
+      return next()
+    } catch (error) {
+      ctx.logger?.warn?.('%s post-execute observation skipped: %s', TAG, String(error?.message ?? error))
+      return next()
+    }
+  })
+
+  // ---------------------------------------------------------------------
+  // Session events: one fact the tool hooks cannot see. The board tools exist
+  // only while the session's Team mode is on, and the toggle is a session event,
+  // so this is the only place that can learn "the board is off" before a call.
+  // ---------------------------------------------------------------------
+  ctx.on('session/event', (session, event) => {
+    try {
+      const key = sessionKey({ session })
+      if (!dispatchOn(rawConfig, switchKeyOf({ session }))) return
+      const live = cfgForAgent({ session })
+      if (!live.enabled) return
+      if (!event || typeof event !== 'object') return
+      const snap = store.snapshotFor(key)
+      // `team/mode` is the only reliable "board tools exist" signal; it is also
+      // what the replay reads, so live and replayed state agree.
+      applyTeamEvent(snap, event)
+    } catch {
+      // An observer must never break the session it observes.
+    }
+  })
+
+  // ---------------------------------------------------------------------
+  // Step hook: advance the turn, and speak only when something is owed.
+  // ---------------------------------------------------------------------
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (!decision || decision.kind !== 'enter') return decision
+    try {
+      const key = sessionKey(payload?.agent)
+      if (!dispatchOn(rawConfig, switchKeyOf(payload?.agent))) return decision
+      const live = cfgForAgent(payload?.agent)
+      if (!live.enabled) return decision
+
+      const snap = store.snapshotFor(key)
+      // A resumed session is a new process with an empty snapshot. Its own log
+      // is the only record that tasks already exist, so replay it before the
+      // turn counter moves.
+      replaySession(snap, payload?.agent?.session)
+      // The queue lives in memory, so a resumed session starts without one even
+      // though its board still has completed rows. Seeding from the replayed
+      // board is what keeps the setting's promise across a restart.
+      if (live.autoPurgeCompleted && live.purgeTiming !== 'off') seedPurgeFromBoard(snap)
+      enterTurn(snap, countTurns(payload?.messages))
+
+      const notices = []
+
+      // Gate 4: open tasks with nothing new dispatched. Capped at two per
+      // session so it stays a correction, not background noise.
+      if (live.litterNudges) {
+        const text = litterNudge({ snap })
+        if (text !== '') {
+          snap.litterNudges += 1
+          snap.litterNudgedTurn = snap.turn
+          notices.push(createNoticeMessage(text, CODE.LITTER_NUDGE))
+          ledger({
+            session: key, turn: snap.turn, event: 'nudge',
+            tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.LITTER_NUDGE,
+            reason: `open=${taskStats(snap).open} created=${taskStats(snap).created} nudge=${snap.litterNudges}`,
+          })
+        }
+      }
+
+      // Dispatch stance drift is not a notice: the stance lives in the protocol
+      // addendum, which is re-assembled on every request. Adding a fifth message
+      // channel here would also change what the existing smoke assertions count,
+      // and a stance is an agreement rather than a precondition.
+
+      // A result came back and no new work went out this turn.
+      const resultTurn = spawnResultTurn.get(key)
+      // The spawn tool returns as soon as the teammate starts, so a result that
+      // lands in the step that dispatched says nothing about work coming back.
+      // `lastSpawnTurn` is only written when the dispatch was actually allowed,
+      // so the guard below skips exactly that step.
+      if (resultTurn !== undefined && resultTurn === snap.turn && snap.redispatchNudgedTurn !== snap.turn) {
+        const justDispatched = snap.lastSpawnTurn === snap.turn
+        const boardChanged = snap.lastBoardTurn === snap.turn
+        if (live.redispatchNudge && !boardChanged && !justDispatched) {
+          snap.redispatchNudgedTurn = snap.turn
+          notices.push(createNoticeMessage(redispatchNudge(), 'team-dispatch: redispatch after a teammate result'))
+          ledger({
+            session: key, turn: snap.turn, event: 'nudge',
+            tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.REDISPATCH_NUDGE,
+            reason: `lastSpawnTurn=${snap.lastSpawnTurn}`,
+          })
+        }
+      }
+
+      // Completed-but-still-on-the-board tasks. Runs after the litter reminder
+      // on purpose: litter is about work not done, purge is about bookkeeping
+      // after work is done, so if only one fits the reader needs the first.
+      const purge = purgeNudge({ snap, cfg: live })
+      if (purge !== null && purge.text !== '') {
+        snap.purgeNudgedTurn = snap.turn
+        const nudged = snap.purgeNudged instanceof Map ? snap.purgeNudged : new Map()
+        for (const id of purge.ids) nudged.set(id, (nudged.get(id) ?? 0) + 1)
+        snap.purgeNudged = nudged
+        notices.push(createNoticeMessage(purge.text, CODE.PURGE_NUDGE))
+        ledger({
+          session: key, turn: snap.turn, event: 'nudge',
+          tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.PURGE_NUDGE,
+          reason: purge.ids.join(','),
+        })
+      }
+      // A task that was asked about `purgeNudgeLimit` times and is still there
+      // is not going to be deleted. Say so once in the ledger and stop asking:
+      // a reminder nobody acts on is just noise in the context window.
+      if (purge !== null && purge.gaveUp.length > 0) {
+        for (const id of purge.gaveUp) {
+          clearPurge(snap, id)
+          snap.purgeGaveUp += 1
+          ledger({
+            session: key, turn: snap.turn, event: 'purge:unfulfilled',
+            tool: 'agent/pre-step', taskBoard: taskStats(snap).created, reason: id,
+          })
+        }
+      }
+
+      if (notices.length === 0) return decision
+      return { ...decision, messages: insertAfterClaimed(decision.messages, payload?.messages, notices) }
+    } catch (error) {
+      // Never let a reminder change the step it was meant to help.
+      ctx.logger?.warn?.('%s pre-step notices skipped: %s', TAG, String(error?.message ?? error))
+      return decision
+    }
+  })
+
+  ctx.logger?.info?.('%s mounted (mode=%s, roster=%s)', TAG, config.mode, config.rosterPath)
+}
+
+export const __internals = Object.freeze({
+  CODE,
+  SERIAL_REASON_CODES,
+  resolveConfig,
+  insertAfterClaimed,
+  createNoticeMessage,
+  TOOL_NAMES,
+  decideSerialAck,
+})

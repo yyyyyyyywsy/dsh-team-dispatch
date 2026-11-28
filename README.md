@@ -1,0 +1,176 @@
+# dsh-team-dispatch
+
+把多 Agent 调度从「靠自觉」变成「绕不过去」：**规则由 `systemPrompt` 常驻注入，违规由 `tools/pre-execute` 直接拒绝**。三条机械闸门管「该建任务没建、建了没写范围、认领没带版本」，三条提醒管「建了不收口、收了口不清理、收到结果不继续派」。界面只是把已有状态显示出来，不新增任何拦截条件。
+
+它不读任何提示词文件，也不假设使用者写过调度规矩：装上去自带协议，卸掉就什么都不留。
+
+不判断「这件事值不值得派团队」——插件拿不到这个判断所需的上下文，判错就是卡死正常任务。也不改写已冻结的调用参数（宿主在闸门之前就把 `subagent` 的参数深冻结了），所以子代理模型与推理强度只能写成要求，由台账按期望记录。
+
+## 一眼看完
+
+| 能力 | 落在哪 |
+|---|---|
+| 协议段常驻注入 | `systemPrompt.section`，`order: 210`（排在 fast-mode 的 `520` 之前，调度规则先于提速规则被读到） |
+| 没有任务板记录就 spawn | 拒绝，`TEAM_DISPATCH_REQUIRED` |
+| 建任务不带 `write_scopes` | 拒绝，`TEAM_TASK_NEEDS_SCOPE` |
+| `claim` 不带正整数 `expected_revision` | 拒绝，`TEAM_CLAIM_NEEDS_REVISION` |
+| 任务建了不收口 | 下一步提醒，`TEAM_LITTER_NUDGE`（每会话最多 2 次） |
+| 完成了没从板上删掉 | 提醒，`TEAM_PURGE_NUDGE`（单条最多催 `purgeNudgeLimit` 次） |
+| 拿到子代理结果后不再派活 | 提醒，`TEAM_REDISPATCH_NUDGE` |
+| 串行豁免 | 工具 `team_serial_ack`，只有三条闭集理由 |
+| 花名册 | 工具 `team_roster`：`list` / `match` / `append` |
+| 输入框开关 | 槽位 `conversation.input.right`，一个图标，右键开面板 |
+| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 19 项 |
+| 台账视图 | 槽位 `conversation.view`，**顶栏** Chat / Trajectory / Context / Bill / Fleet 那一排里的一个 tab（`order: 40`） |
+| 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加 |
+
+零依赖，只用 Node 内置模块（`node:fs` / `node:path` / `node:os` / `node:crypto`），不联网。
+
+## 怎么装
+
+```bash
+# 在工程目录下（工具/ 是工作单元里的兄弟目录，不随 npm 包发布）
+bash 工具/install-local.sh            # 默认装进 desktop profile
+bash 工具/install-local.sh web        # 或指定 profile
+```
+
+脚本做四件事：
+
+1. 备份 profile 的 `package.json` / `cordis.patch.yml` / `pnpm-lock.yaml`，带时间戳后缀 `.bak-<stamp>`
+2. 已装旧版先 `pnpm remove`——lockfile 钉住了旧 tarball 的 integrity，不 remove 会拒装
+3. `pnpm add file:<tarball> --config.confirmModulesPurge=false`
+4. 把 `dsh-team-dispatch` 追加进 profile `package.json` 的 `dsh.profile.bundles`
+
+装完重启 DeepSeek Harness，Settings → Plugins 里能看到条目，会话输入框右侧出现图标。
+
+## 各个开关在做什么
+
+21 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 19 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
+
+| 开关 | 原理 | 默认 |
+|---|---|---|
+| `enabled` | 总开关。启动时关：`apply()` 直接 return，什么都不注册；运行中关：协议段返回空字符串（装配器丢弃）、每个钩子入口即 `next()`、客户端四个座位都不注册 | `true` |
+| `mode` | `enforce` 返回 `{kind:'deny'}` 真拦；`warn` 只写一条 `event: 'deny'` 台账后放行，用来量「开了会拦多少次」 | `enforce` |
+| `defaultDispatchOn` | 某会话在 `sessions` 里没有自己的条目时，派发开关的初值 | `true` |
+| `dispatchMode` | `A` 全部派出去、主代理只做拆解与汇总；`B` 主代理也在板上占一条 owner 任务。写进协议附加段，每次请求重算 | `A` |
+| `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理；`new` 每次都新派。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
+| `sessions` | 会话级覆盖列，形如 `{"会话id":{"dispatchOn":true,"dispatchMode":"A"}}`，由界面两半自动维护，不是手改项 | `''` |
+| `subagentModel` | `same` 跟随主对话；具体值只能作为**要求**写进 prompt 与台账（参数已冻结，插件改不了） | `same` |
+| `subagentReasoning` | 同上，推理强度 | `same` |
+| `subagentGoalMode` | 打开后，每次派发的 prompt 首段必须原样带上目标模式指令（`create_goal` → 按轮推进 → `update_goal`） | `false` |
+| `meaningfulSubject` | 打开后，要求派活时给对方起能看出在做什么的名字，不用 `t1`/`t2`/`agent-1`；`team_task_list` 的「主题」列取的就是这个名字 | `true` |
+| `maxBlockedPerTurn` | 同一轮被 `TEAM_DISPATCH_REQUIRED` 拒到第 N 次就放行并记 `TEAM_DENY_CAP_REACHED`。防死锁阀，不是许可。只作用于 spawn 闸门 | `3` |
+| `litterNudges` | 板上有未关闭任务、这一轮又没派新活时提醒一句。每会话最多 2 次 | `true` |
+| `redispatchNudge` | 连续派发：拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理；这一步没派就提醒一句 | `true` |
+| `resumeInterrupted` | 子代理因为报错或卡住停下时，先 `send_message` 让它接着做（带上「卡在哪 / 下一步做什么」），两次救不回来才由主对话接手。关掉就直接接手 | `true` |
+| `rosterPath` | 花名册文件 | `~/.dsh/agent-roster.md` |
+| `metricsPath` | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl` |
+| `rosterBackupDir` | `team_roster append` 之前那份原文的存放目录 | `~/.dsh/agent-roster-backups` |
+| `autoPurgeCompleted` | 开启后让模型把已完成任务从板上删掉；关掉就一直留在板上 | `true` |
+| `purgeTiming` | `off` 关掉催删，只靠协议段里那条规矩自己清；`next-turn` / `immediate` 当前都走同一个位置——任务 complete 之后入待清理队列，下一次 `agent/pre-step` 提醒。两个值都合法、都会被归一保留，但实现里还没有分开的触发点 | `next-turn` |
+| `purgeNudgeLimit` | 同一条任务最多被催几次。超了就写一条 `purge:unfulfilled` 并停止再提——没人执行的提醒只是占上下文 | `2` |
+| `showCompletedInPanel` | 台账里已完成的行：开则置灰留在底部，关则直接不显示 | `false` |
+| `purgeArchive` | 任务 complete 的那一刻就把 id 和 subject 写进台账（`event: purge:archived`），这样行被删掉之后审计线索还在 | `true` |
+
+**没有 `mode: off`。** 关掉插件就那一件事，`enabled` 已经说了；表单里再来一个 off 就是两个门管同一个开关，一处关掉、另一处还显示开。旧存档里 `mode: off` 会被归一成 `enforce`，`enabled` 保持原样。
+
+**`enabled` 不在设置表单里。** 它属于插件列表，和别的插件开关放在一起；两个入口管同一个开关，用户在一处关掉会以为另一处也关了。
+
+## 什么情况下不拦
+
+任务板四工具挂在 Team 模式上，Team 关掉的会话里 `team_task_create` / `team_task_list` / `team_task_get` / `team_task_update` 根本不存在。此时要求「先建任务再 spawn」是个无解的要求，会把正常任务锁死。所以闸门先看板在不在，两条独立证据任一成立即放行并记 `reason: board-unavailable`：
+
+- 本步的工具准入里没有 `team_task_create`（`toolAdmitted` 返回 `known: true, admitted: false`）
+- 本会话调过板工具、返回 `unknown tool`，快照置 `boardMissing`
+
+`exec.toolSet.view()` 拿错 scope key 时返回的 view 连正在执行的工具都没有，所以它只在自己认得自己时才用来判断别人；认不出就按「不知道」处理，不按「不存在」处理。
+
+另外两种放行：
+
+- **串行豁免**：调过 `team_serial_ack` 且理由在这三条闭集里——`real_dependency` / `same_files` / `shared_state`。`turn` 作用域到用户下一句话为止，`session` 到会话结束。
+- **拦截上限**：同一轮 spawn 被拒满 `maxBlockedPerTurn` 次后放行，台账记 `TEAM_DENY_CAP_REACHED`。
+
+三条提醒都不阻断：它们只往这一步的消息前面插一条 notice，拦不住任何调用。
+
+## 台账
+
+`~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加，写失败不影响被描述的那次调用：
+
+```json
+{"ts":"2026-11-28T03:21:14.882Z","session":"session-…","turn":3,"step":7,"event":"deny","tool":"subagent","taskBoard":0,"code":"TEAM_DISPATCH_REQUIRED","reason":"…","mode":"enforce"}
+```
+
+`event` 取值：`deny` / `allow` / `serial_ack` / `task_created` / `task_claimed` / `task_completed` / `dispatch` / `roster_hit` / `roster_append` / `board_missing` / `nudge` / `purge:archived` / `purge:unfulfilled`。
+
+数一数各类拦截：
+
+```bash
+grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq -c
+```
+
+### 顶栏台账的九列，数据从哪来
+
+视图挂在 `conversation.view`（顶栏那一排 tab），列定义在 `src/ui.js` 的 `COLUMNS`，九个键固定顺序：
+
+| 列 | 标题 | 取值来源 |
+|---|---|---|
+| `index` | 编号 | 行号，从 1 起 |
+| `task` | 任务 | 优先取花名册里该代理的「干过什么」，没有再退回子代理的 `label`。宿主把 `label` 在创建时冻结、也没有改名接口，复用过一次的代理会一直显示它当初被造出来时的那件活，所以这里让会动的那一列赢。**花名册是全局的、`t1` 这种序号会跨对话重复**，所以还要拿子代理的 `createdAt` 挡一道：只认「最后使用时间」不早于本代理创建时间的那条登记。挡不住就回落 `label`，宁可显示旧活也不贴别人的活 |
+| `subject` | 主题 | 子代理的 `name`，没有就用 `label`，再没有用 id 前 8 位 |
+| `model` | 模型 | `modelSelection.next`，为空中退 `modelSelection.lastUsed`，取其中的 `model` |
+| `spend` | 花费 | `tokenUsage` 的四个**扁平**计数器（`uncachedInputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`）乘 `client.js` 里的单价表，只在客户端估算 |
+| `duration` | 耗时 | `subagentTiming`：`settledMs` 加上 `active.since` 到现在（还在跑）或到 `active.through`（已结束） |
+| `cache` | 缓存命中 | `cacheReadTokens / (cacheReadTokens + uncachedInputTokens + cacheWriteTokens)`，分母为 0 时显示 `—` |
+| `turns` | 轮数 | `sessionStats.turns`，缺失时回退 `tokenUsage.last.turn` |
+| `steps` | 步数 | `sessionStats.steps`，缺失时回退 `tokenUsage.last.step` |
+
+两个约定：
+
+- **投影缺失写 `—`，不写 `0`。** `tokenUsage` 先按扁平形状读（计数器就挂在对象上）；扁平里一个计数器都没有时，才回退旧存档的 `totals` 包装，所以存量会话不会整列变空。两种形状都没有才显示 `—`。
+- **`external` 子代理跳过**，和宿主自己的子代理列表一致。
+- **「还在跑」只认 `subagentTiming.active`。** 宿主在投影里不发 `running` 这种键，只发 `settledMs`（已收工的累计耗时）和一个可选的 `active`。有 `active` 就是在跑，没有就是已收工——按别的键判会把所有行都当成已完成，每秒走表也永远起不来。
+- **已完成的行置灰留在原位**，不抽走。抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。顶栏那个「显示已完成任务」按钮控制它们显不显示（对应 `showCompletedInPanel`，默认关）。
+
+列宽按百分比分（`[5,19,14,24,10,10,7,6,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列，640px 九列仍在。
+
+## 冒烟测试
+
+不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。
+
+```bash
+node 工具/smoke.mjs            # 110 项：三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、状态重放、配置归一、台账字段
+node 工具/ui-selftest.mjs      # 244 项：九列列宽与掉列顺序、九格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
+node 工具/client-residue.mjs   # 49 项：enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active
+node 工具/verify-real.mjs      # 15 项：花名册 append 真落盘、备份 sha256 比对、催收上限
+node 工具/verify-injection.mjs # 10 项：子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效
+```
+
+四条命令当前全部 0 失败。界面截图不用起第二个 DSH 实例（desktop profile 由 Electron 独占）：`工具/render-fixtures.mjs` 用极简 react 替身驱动 `client.js` 里真实导出的组件，序列化成 HTML 再交给 playwright 拍照。夹具的字典直接取 `client.js` 导出的那一份、不手抄，所以截图里的文案不会落后于代码。
+
+## 注入进去的那段话
+
+插件往每次请求的 system prompt 里加一段，`order: 210`，紧跟在其它插件的规则之后。这段是**按会话实时装配的**，不是加载时定死的常量：改完设置，下一次请求就是新的。同一段里这几块随开关出现或消失：
+
+| 开关 | 注入内容 |
+|---|---|
+| `reusePolicy` | `reuse` → 「## 复用优先」（先 `team_roster` match/list，职责重叠就 `send_message` 唤醒）；`new` → 「## 每次新派」（明说不要去翻花名册找可复用的） |
+| 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
+| `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
+| `meaningfulSubject` | 开 → 「## 子代理要有名字」（`roster-parse` 这种，不用 `t1`/`t2`/`agent-1`） |
+| `litterNudges` / `redispatchNudge` | 关掉哪一个，就在「## 本会话关掉的提醒」里点名说清，不留含糊 |
+| `maxBlockedPerTurn` | 「## 本会话的上限」写明每轮最多拦几次，以及放行是防死锁、不是许可 |
+
+子代理继承父会话：一层层往上找到那个真正点过开关的会话，所以父会话关着的时候它派出去的活也关着。父会话自己没有条目时按 `defaultDispatchOn` 起步。
+
+## 回滚
+
+```bash
+bash 工具/uninstall-local.sh                              # 自动挑最新的 .bak-<stamp>
+bash 工具/uninstall-local.sh desktop 20261127-194238       # 或指定时间戳
+```
+
+恢复三个 profile 文件 + `pnpm remove`，然后重启 DSH。台账和花名册不会被删——那是发生过的事实，不是安装状态。
+
+## 许可
+
+MIT。

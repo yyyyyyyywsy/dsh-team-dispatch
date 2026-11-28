@@ -1,0 +1,50 @@
+{
+  "name": "dsh-team-dispatch",
+  "version": "0.4.1",
+  "description": "DeepSeek Harness 插件：把多 Agent 调度从「靠自觉」变成「绕不过去」——规则由 systemPrompt 常驻注入，违规由 tools/pre-execute 直接拒绝。强制三件事：无任务板记录不许 spawn、建任务必须写 write_scopes、claim 必须带正整数 expected_revision；另有三条不阻断的提醒与串行豁免工具 team_serial_ack。注入按会话实时装配，改完设置下一次请求就换：复用策略、连续派发、子代理中断先救它、起有意义的名字、每轮拦截上限都写在那段话里，子代理沿父链找到点过开关的那个会话。界面落在输入框图标、设置页四组 20 项、顶栏 conversation.view 台账（任务列读花名册，压过宿主冻结的 label）。不判断任务值不值得派团队，也不改写宿主已冻结的调用参数。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src/",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.2.0-rc.1"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "agent-teams",
+    "task-board",
+    "dispatch",
+    "enforcement"
+  ],
+  "license": "MIT",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "slots",
+        "locale",
+        "remote",
+        "remote.settings",
+        "remote.session"
+      ],
+      "immediately": true
+    }
+  }
+}
