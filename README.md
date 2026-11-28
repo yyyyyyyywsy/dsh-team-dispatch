@@ -203,7 +203,16 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 SAME），但不再需要「改完工作区版再替换路径行同步过去」这个手工步骤——一份脚本两种布局
 都能跑。验证方式就是上表：同一份文件在两种布局下各跑一遍，末行数字对得上。
 
-`shoot.py` 是第六个同名文件，但它不是 JS 测试，不在这张表里：工作区那份在 `工具/` 旁边找
+`工具/` 下另有五个 `.mjs` 只在工作区，不进包——`files` 里本来就没有 `工具/`：
+
+- `prove-injection.mjs`：把插件挂到假 ctx 上，逐项打出注入文本随开关的变化。跟 `verify-injection.mjs` 的分工是前者只打印、后者做断言，所以它不上表。
+- `dump-presence.mjs` / `dump-presence2.mjs`：打出六种由头的实际正文。前一份管 `turn`、`settings`、`user`，后一份先走一次 `subagent` 的 `post-execute` 记下「有结果回来了」，才看得到 `reply`，再靠改 `sessions` 里的派发开关触发 `open` / `close`。
+- `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
+- `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
+
+这五个不参与上表那 505 项的统计，也不在 21 份清单里。
+
+`shoot.py` 是第六个两侧都有的文件，但它不是 JS 测试，不在这张表里：工作区那份在 `工具/` 旁边找
 `中间产物/截图`，包内那份在 `test/` 旁边找 `screenshots/`，两侧内容不同，各自对应自己的布局。
 
 `npm pack` 出来的包是 21 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
