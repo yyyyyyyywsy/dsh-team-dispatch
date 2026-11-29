@@ -22,7 +22,7 @@
 | 串行豁免 | 工具 `team_serial_ack`，只有三条闭集理由 |
 | 花名册 | 工具 `team_roster`：`list` / `match` / `append` |
 | 输入框开关 | 槽位 `conversation.input.right`，一个图标，右键开面板 |
-| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 20 项 |
+| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 22 项 |
 | 台账视图 | 槽位 `conversation.view`，**顶栏** Chat / Trajectory / Context / Bill / Fleet 那一排里的一个 tab（`order: 40`） |
 | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加 |
 
@@ -34,8 +34,8 @@
 | 图 | 内容 |
 |---|---|
 | `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
-| `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略与本会话派发模式各一个下拉、四项长期开关、「进入详细设置」入口 |
-| `settings-section.png` | 设置页条目：四组 20 项 |
+| `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略与本会话派发模式各一个下拉、六项长期开关、「进入详细设置」入口 |
+| `settings-section.png` | 设置页条目：四组 22 项 |
 | `view-tab.png` | 顶栏台账：上下两块（子智能体十列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
 | `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
 
@@ -77,7 +77,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 
 ## 各个开关在做什么
 
-22 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 20 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
+24 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 22 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
 
 | 开关 | 原理 | 默认 |
 |---|---|---|
@@ -183,7 +183,7 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 
 #### 子智能体那块的十列
 
-列定义在 `src/ui.js` 的 `COLUMNS`，九个键固定顺序：
+列定义在 `src/ui.js` 的 `COLUMNS`，十个键固定顺序：
 
 | 列 | 标题 | 取值来源 |
 |---|---|---|
@@ -237,13 +237,13 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 
 | 文件 | 实测 |
 |---|---|
-| `smoke.mjs` | 201 通过 0 失败 |
+| `smoke.mjs` | 211 通过 0 失败 |
 | `ui-selftest.mjs` | 249 通过 0 失败 |
 | `client-residue.mjs` | 81 通过 0 失败 |
 | `verify-injection.mjs` | 38 通过 0 失败 |
 | `render-fixtures.mjs` | EXIT=0 |
 
-合计 **569 项，0 失败**（201 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
+合计 **579 项，0 失败**（211 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
 所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
 （插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
@@ -258,7 +258,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
 
-这五个不参与上表那 569 项的统计，也不在 16 份清单里。
+这五个不参与上表那 579 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
 
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
@@ -382,6 +382,18 @@ bash scripts/uninstall-local.sh desktop 20261127-194238       # 或指定时间�
 ```
 
 恢复三个 profile 文件 + `pnpm remove`，然后重启 DSH。台账和花名册不会被删——那是发生过的事实，不是安装状态。
+
+## 这一版核过的数字
+
+上面每一个数字都是量出来的，不是抄下来的。改版后按右边这列重跑一遍再动笔——数字错了，读的人就是拿错的规格在验收。
+
+| 数字 | 实测值 | 核对命令（在插件根跑） |
+|---|---|---|
+| `DEFAULTS` 项数 / 开关表行数 | 24 / 24 | `node -e "import('./src/config.js').then(c=>console.log(Object.keys(c.DEFAULTS).length))"` |
+| 设置表单项数（`FORM_FIELDS`） | 22 | 同上，把 `DEFAULTS` 换成 `FORM_FIELDS`，取 `.length` |
+| 设置页分组 / 快捷面板可写控件 | 四组（`group.policy` `group.runtime` `group.purge` `group.files`）/ 8 个（2 下拉 + 6 开关） | `grep -n "'group\." client.js`；`grep -cE "^\s+(item|picker)\('" client.js` |
+| 台账列数 | 子智能体十列 / 任务板五列 | `grep -n "COLUMNS = \[" src/ui.js`；`grep -n "const columns = \['id'" client.js` |
+| 测试条数 | smoke 211 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 579 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
 
 ## 许可
 

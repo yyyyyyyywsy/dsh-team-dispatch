@@ -70,7 +70,11 @@ function emptySnapshot () {
     // one would make any two of them cancel the third.
     presenceTurn: -1,
     presenceSettings: '',
-    presenceReply: -1,
+    // 收到一次子代理回报就 +1，replySeen 是已经播报到的位置。用计数器而不是 turn
+    // 号：回报落在 spawn 之后的新 turn，按 turn 比永远不相等——这就是「你插了话」
+    // 误报的真正原因。
+    replySeq: 0,
+    replySeen: 0,
     // 最后一次见到的那条用户消息的指纹。turn 会被宿主钉住，消息不会，
     // 所以「用户插话了」看这一格。只有 user 由头（和首轮 turn）写它。
     presenceUserSig: '',
@@ -99,6 +103,12 @@ function emptySnapshot () {
     preflightTurn: -1,
     preflightOk: false,
     preflightedTask: '',
+    // 已经提醒过的中断子代理。key 是子会话 id，value 是那次的 stopReason。
+    // 只做去重：同一个子代理反复报错，只喊第一次，剩下的交给主对话判断。
+    resumeNotified: new Map(),
+    // 排着的提醒。pre-step 之外发不出消息，所以 subagent/end 只能先排进来，
+    // 下一步再带出去；取走即清空。
+    resumePending: [],
   }
 }
 
@@ -261,6 +271,60 @@ export function notePreflight (snap, ok, taskId) {
   snap.preflightTurn = snap.turn
   snap.preflightOk = ok === true
   snap.preflightedTask = typeof taskId === 'string' ? taskId : ''
+}
+
+/**
+ * 记下一个刚停下来的子代理，等下一步带出去。
+ *
+ * 落戳和排队在同一次调用里完成，中间没有 await：子代理连着报两次错也只排一次。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {{id: string, stopReason: string, label: string}} entry - 谁、为什么停。
+ */
+export function noteResumeInterrupted (snap, entry) {
+  if (!snap || !entry || typeof entry.id !== 'string' || entry.id === '') return
+  const notified = snap.resumeNotified instanceof Map ? snap.resumeNotified : new Map()
+  const stopReason = typeof entry.stopReason === 'string' && entry.stopReason !== ''
+    ? entry.stopReason
+    : 'unknown'
+  notified.set(entry.id, stopReason)
+  snap.resumeNotified = notified
+  const pending = Array.isArray(snap.resumePending) ? snap.resumePending : []
+  pending.push({
+    id: entry.id,
+    stopReason,
+    label: typeof entry.label === 'string' ? entry.label : '',
+  })
+  snap.resumePending = pending
+}
+
+/**
+ * 这个子代理是不是已经提醒过（或者已经排着队了）。
+ *
+ * 排队时就落戳，所以问「提醒过没有」和问「排过队没有」是同一个答案。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} childId - 子会话 id。
+ * @returns {boolean}
+ */
+export function resumeAlreadyNotified (snap, childId) {
+  if (!snap || typeof childId !== 'string' || childId === '') return false
+  return snap.resumeNotified instanceof Map && snap.resumeNotified.has(childId)
+}
+
+/**
+ * 取走待发的中断提醒。
+ *
+ * 取走就清空：提醒一次就够，重复的提醒在上下文里只是噪音。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {object[]} 上次之后攒下的条目。
+ */
+export function takeResumePending (snap) {
+  if (!snap || !Array.isArray(snap.resumePending) || snap.resumePending.length === 0) return []
+  const list = snap.resumePending
+  snap.resumePending = []
+  return list
 }
 
 /**

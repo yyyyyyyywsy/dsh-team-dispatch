@@ -65,7 +65,10 @@ import {
   looksLikeUnknownTool,
   notePreflight,
   preflightProblems,
+  noteResumeInterrupted,
   readTaskDetail,
+  resumeAlreadyNotified,
+  takeResumePending,
   toolAdmitted,
   toolName,
 } from './src/state.js'
@@ -253,6 +256,31 @@ function createNoticeMessage (text, summary) {
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
     source: Object.freeze({ ...PLUGIN_SOURCE, form: 'notice', summary: folded }),
   })
+}
+
+// 子代理停下来的几种理由，翻成主对话读得懂的那句话。
+const STOP_REASONS = Object.freeze({
+  aborted: '被中断了',
+  error: '出错了',
+  'max-tokens': '上下文塞满了',
+  refusal: '拒绝了这次请求',
+})
+
+/**
+ * 子代理停下来之后的那条提醒。
+ *
+ * 只说三件事：是谁、为什么停、下一步做什么。名字取不到就退回 id —— 子代理
+ * 可能已经被拆掉了，取名字本来就是尽力而为。
+ *
+ * @param {{id: string, stopReason: string, label: string}} entry - 队列里的一条。
+ * @returns {string}
+ */
+function resumeText (entry) {
+  const id = String(entry && entry.id !== undefined ? entry.id : '')
+  const label = entry && typeof entry.label === 'string' && entry.label !== '' ? entry.label : ''
+  const why = STOP_REASONS[entry && entry.stopReason] ?? `停了（${entry && entry.stopReason ? entry.stopReason : 'unknown'}）`
+  const who = label !== '' && label !== id ? `${label}（${id}）` : id
+  return `子代理 ${who} ${why}。它手里的上下文还在，先 send_message 叫它接着走：说清上次之后发生了什么、卡在哪、下一步做什么，比重新开一个快得多。连发两次都救不回来，才由主对话接手。走不通就在台账里留个记号，别无限重试。`
 }
 
 /**
@@ -556,10 +584,20 @@ export function apply (ctx, rawConfig) {
     const name = typeof args?.agent === 'string' ? args.agent.trim() : ''
     if (name === '') return
     const caller = exec?.agent
-    if (!caller || typeof caller !== 'object') return
+    if (!caller || typeof caller !== 'object') {
+      // A host that stops handing over `agent` would silence the whole feature,
+      // and "why didn't the setting do anything" deserves a row to point at.
+      ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-caller' })
+      return
+    }
     try {
       const subagents = ctx.get('subagents')
-      if (!subagents || typeof subagents.resolveName !== 'function') return
+      if (!subagents || typeof subagents.resolveName !== 'function') {
+        // The nasty one: without this row a missing service fails silently for
+        // as long as the build stays installed, and there is no evidence at all.
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-subagents-service' })
+        return
+      }
       // `resolveName` wants a signal; a call that arrives without one must still
       // resolve, so the fallback is a signal that never fires rather than a skip.
       const signal = exec?.signal ?? new AbortController().signal
@@ -996,6 +1034,61 @@ export function apply (ctx, rawConfig) {
     }
   })
 
+  // 名字是尽力而为：run end 到达时子代理可能已经拆掉了，取不到就退回短 id。
+  const childLabelOf = (childId) => {
+    try {
+      const target = ctx.get('agents')?.get(childId)
+      const self = target ? ctx.get('subagents')?.namesOf(target)?.self : undefined
+      if (typeof self === 'string' && self !== '') return self
+    } catch {
+      // Fall through to the id.
+    }
+    return ''
+  }
+
+  // ---------------------------------------------------------------------
+  // Interrupted children. `resumeInterrupted` used to be advice in the prompt,
+  // and advice is exactly what a model skips when it is already deep in a task.
+  // The run-end event is the only place the host says a run stopped and why, so
+  // the reminder that asks for a `send_message` rescue has to start here.
+  //
+  // No message is delivered from this hook. It queues one note for the next
+  // step, which is the right shape: the parent decides whether the child is
+  // worth resuming, and a child that keeps dying gets exactly one note.
+  // ---------------------------------------------------------------------
+  ctx.on('subagent/end', (info) => {
+    try {
+      if (!info || typeof info.id !== 'string' || info.id === '') return
+      const parentId = typeof info.parentSessionId === 'string' ? info.parentSessionId : ''
+      if (parentId === '') return
+      const key = sessionKey({ session: parentId })
+      if (!dispatchOn(rawConfig, switchKeyOf({ session: parentId }))) return
+      const live = cfgForAgent({ session: parentId })
+      if (!live.enabled) return
+      const snap = store.snapshotFor(key)
+      // Counted before the rescue gate on purpose: a child finishing is a report
+      // the parent owes an answer to, and that stays true when rescue is off.
+      // Counting after the gate is what left the receipt saying "you spoke".
+      snap.replySeq += 1
+      if (live.resumeInterrupted === false) return
+      // `completed` is the one reason that needs no rescue. Checked on a real
+      // string so an unknown reason still gets the note — silence is worse.
+      if (info.stopReason === 'completed') return
+      if (resumeAlreadyNotified(snap, info.id)) return
+      noteResumeInterrupted(snap, {
+        id: info.id,
+        stopReason: info.stopReason,
+        label: childLabelOf(info.id),
+      })
+      ledger({
+        session: key, turn: snap.turn, event: 'resume',
+        reason: info.id, stopReason: info.stopReason, child: info.id,
+      })
+    } catch (error) {
+      ctx.logger?.warn?.('%s run-end hook skipped: %s', TAG, String(error?.message ?? error))
+    }
+  })
+
   // ---------------------------------------------------------------------
   // Step hook: advance the turn, and speak only when something is owed.
   // ---------------------------------------------------------------------
@@ -1147,6 +1240,15 @@ export function apply (ctx, rawConfig) {
         })
       }
 
+      // A child that died is the one thing the parent cannot see: the run ended
+      // outside its own turn, so nothing in the conversation says it stopped.
+      // Drained here rather than in the run-end hook because only a step can
+      // deliver a message. Placed after the three reminders above and before
+      // the receipt, so the ordering the panel relies on does not move.
+      for (const entry of takeResumePending(snap)) {
+        notices.push(createNoticeMessage(resumeText(entry), 'team-dispatch: resume interrupted child'))
+      }
+
       // Last on purpose. The three blocks above are about work that is owed, and
       // a reader who only skims the first line has to see those first; this one
       // is a receipt for a section that never shows up in the panel. One per
@@ -1172,12 +1274,15 @@ export function apply (ctx, rawConfig) {
       ])
       const userSig = userSigOf(payload?.messages)
       let presenceWhy = ''
+      // Set when the report branch is the one that fired, even if the dispatch
+      // flip later renames the wording: the report is still spent.
+      let replyOwed = false
       if (snap.presenceSettings === '') presenceWhy = 'turn'
       else if (snap.presenceSettings !== settingsSig) presenceWhy = 'settings'
-      // `resultTurn === snap.turn` matters: a result from an earlier turn has
-      // already been reported, and matching only "some result exists" would
-      // re-announce it on every step for the rest of the session.
-      else if (resultTurn !== undefined && resultTurn === snap.turn && snap.presenceReply !== snap.turn) presenceWhy = 'reply'
+      // 顺序是刻意的：设置变了要立刻重装（人正在调参），回报是事实（该派活了），
+      // 插话是兜底。同一 turn 里两件都成立时，先播报「回报」那条动作指令。
+      // 比计数器而不是比 turn 号，理由见 state.js 里 replySeq 那几行。
+      else if (snap.replySeq > snap.replySeen) { presenceWhy = 'reply'; replyOwed = true }
       // 两条路都算插话：turn 动了（真插话的 messages 是上一步的批次，里面还没有
       // 刚打的那句），或者消息本身换了（turn 被宿主钉死时只剩这一条能走）。
       else if (snap.presenceTurn !== snap.turn || (userSig !== '' && userSig !== snap.presenceUserSig)) presenceWhy = 'user'
@@ -1193,7 +1298,7 @@ export function apply (ctx, rawConfig) {
         // the first "turn" receipt swallow the very next subagent report: the
         // report check then saw its own stamp already at this turn and stayed
         // quiet, so the one trigger the user asked for never fired.
-        if (presenceWhy === 'reply') snap.presenceReply = snap.turn
+        if (replyOwed) snap.replySeen = snap.replySeq
         // 首轮走 turn 的时候顺手记下当时看到的指纹，否则下一轮同一条消息会被
         // 当成「你插了话」再报一次。只有 user 和首轮 turn 写这一格。
         if (presenceWhy === 'turn' && snap.presenceUserSig === '') snap.presenceUserSig = userSig
