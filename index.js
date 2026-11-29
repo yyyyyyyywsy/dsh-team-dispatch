@@ -496,6 +496,100 @@ export function apply (ctx, rawConfig) {
   const switchKeyOf = (agent) => parentSessionOf(agent) ?? sessionKey(agent)
 
   // ---------------------------------------------------------------------
+  // Route alignment for an agent that is being reused.
+  //
+  // `followMainModel` used to be prose only: the prompt asked the model to
+  // follow and nothing made the host do it. A subagent freezes its route when
+  // it is created, so an agent spawned under one model stays on it for the rest
+  // of its life however often the conversation switches. The one moment the
+  // setting can bite is the call that hands that agent new work, so the work
+  // happens here, right before the call goes out.
+  //
+  // Everything below is best-effort by design. A name that resolves to nothing,
+  // an agent that is not live, a host without `model.select`: each ends as a
+  // ledger line and a normal `next()`. Alignment improves a dispatch; it is
+  // never a precondition for messaging a teammate.
+  // ---------------------------------------------------------------------
+  const routeOf = (selection) => {
+    if (!selection || typeof selection !== 'object') return undefined
+    const route = { provider: selection.provider, model: selection.model }
+    if (typeof selection.reasoningEffort === 'string' && selection.reasoningEffort !== '') {
+      route.reasoningEffort = selection.reasoningEffort
+    }
+    return route
+  }
+  // The follower's own `model.current()` answers "what was I created with", not
+  // "what is this conversation running" — the tree root is the only place that
+  // knows the second one. `rootOf` throws for a caller it cannot place, and an
+  // undefined answer means "do not guess", not "there is no model".
+  const mainRouteOf = (agent) => {
+    try {
+      const subagents = ctx.get('subagents')
+      const root = subagents && typeof subagents.rootOf === 'function' ? subagents.rootOf(agent) : agent
+      const selection = root && root.model && typeof root.model.current === 'function'
+        ? root.model.current()
+        : undefined
+      if (!selection || typeof selection.model !== 'string' || selection.model === '') return undefined
+      return routeOf(selection)
+    } catch {
+      return undefined
+    }
+  }
+  const sameRoute = (a, b) => a !== undefined && b !== undefined &&
+    a.provider === b.provider && a.model === b.model &&
+    (a.reasoningEffort ?? '') === (b.reasoningEffort ?? '')
+
+  /**
+   * Push the main conversation's route onto an agent that already exists.
+   *
+   * @param {object} exec - the tool execution.
+   * @param {object} args - its parsed arguments.
+   * @param {object} base - ledger fields shared by both outcomes.
+   */
+  const alignRoute = async (exec, args, base) => {
+    const name = typeof args?.agent === 'string' ? args.agent.trim() : ''
+    if (name === '') return
+    const caller = exec?.agent
+    if (!caller || typeof caller !== 'object') return
+    try {
+      const subagents = ctx.get('subagents')
+      if (!subagents || typeof subagents.resolveName !== 'function') return
+      // `resolveName` wants a signal; a call that arrives without one must still
+      // resolve, so the fallback is a signal that never fires rather than a skip.
+      const signal = exec?.signal ?? new AbortController().signal
+      const targetId = await subagents.resolveName(caller, name, signal)
+      const target = ctx.get('agents')?.get(targetId)
+      // A parked child has no live Agent object to select onto. Not a failure
+      // worth retrying in place: the next call that wakes it runs this again.
+      if (!target || !target.model) {
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'not-live' })
+        return
+      }
+      const to = mainRouteOf(caller)
+      if (to === undefined) {
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'main-route-unknown' })
+        return
+      }
+      const from = routeOf(typeof target.model.current === 'function' ? target.model.current() : undefined)
+      // The common case: nothing changed since the last alignment. Returning
+      // early is what keeps a busy inbox from writing one line per message.
+      if (sameRoute(from, to)) return
+      if (typeof target.model.select !== 'function') {
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-select' })
+        return
+      }
+      // No `llm.resolveCallConfig` check: this route is already running in the
+      // conversation, so validating it against the catalog would only add a way
+      // for alignment to fail on a model the host is demonstrably serving.
+      target.model.select(to)
+      ledger({ ...base, event: 'route-aligned', agent: name, from, to })
+    } catch (error) {
+      const reason = typeof error?.code === 'string' && error.code !== '' ? error.code : 'unresolved'
+      ledger({ ...base, event: 'route-align-failed', agent: name, reason })
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // The protocol section. An empty string is how a section switches off: the
   // assembler drops it, so an off plugin costs no prompt tokens at all.
   //
@@ -631,6 +725,14 @@ export function apply (ctx, rawConfig) {
       // resumed session the first thing the model may do is spawn, and denying
       // it for "no task record" when the log has one would be a false refusal.
       replaySession(snap, exec?.agent?.session)
+
+      // Reuse is the case `followMainModel` exists for: an agent that already
+      // exists keeps the route it was created with, so the alignment has to be
+      // redone on the call that hands it work. Only calls that name a teammate
+      // (`args.agent`) qualify — a spawn builds a route from scratch.
+      if (live.followMainModel !== false) {
+        await alignRoute(exec, args, { session: key, turn: snap.turn, step: exec?.step })
+      }
 
       if (SPAWN_TOOLS.has(tool)) {
         // A session with Team mode off has no board tools at all, so demanding
