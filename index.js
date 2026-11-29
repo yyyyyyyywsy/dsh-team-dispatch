@@ -574,6 +574,57 @@ export function apply (ctx, rawConfig) {
     (a.reasoningEffort ?? '') === (b.reasoningEffort ?? '')
 
   /**
+   * Install `to` on `target` when the two routes differ.
+   *
+   * @param {object} target - the agent whose route should move.
+   * @param {object} to - the route to install.
+   * @param {object} base - ledger fields shared by both outcomes.
+   * @param {string} label - who this is, for the ledger.
+   * @param {string} via - which hook caught it: `pre-execute` or `pre-step`.
+   */
+  const applyRoute = (target, to, base, label, via) => {
+    const from = routeOf(typeof target.model.current === 'function' ? target.model.current() : undefined)
+    // The common case: nothing changed since the last alignment. Returning
+    // early is what keeps a busy conversation from writing one line per step.
+    if (sameRoute(from, to)) return
+    if (typeof target.model.select !== 'function') {
+      ledger({ ...base, event: 'route-align-failed', agent: label, reason: 'no-select', via })
+      return
+    }
+    // No `llm.resolveCallConfig` check: this route is already running in the
+    // conversation, so validating it against the catalog would only add a way
+    // for alignment to fail on a model the host is demonstrably serving.
+    target.model.select(to)
+    ledger({ ...base, event: 'route-aligned', agent: label, from, to, via })
+  }
+
+  /**
+   * Align a subagent's own route to the main conversation's, from its own step.
+   *
+   * `tools/pre-execute` only covers the `send_message` path, and that path is
+   * narrower than it looks: a teammate usually wakes on its own queue — the
+   * next step of work it already has, a retry, a task it picked up — and none
+   * of those pass through the dispatcher's pre-execute. Its own pre-step is the
+   * last moment before the next request is prepared, so "the next task it
+   * receives" is exactly here and nowhere else.
+   *
+   * Silent when the root route cannot be read: this runs on every step of every
+   * child, and one unreadable root would otherwise write a ledger line forever.
+   */
+  const alignSelfRoute = async (agent, base) => {
+    if (!agent || typeof agent !== 'object' || !agent.model) return
+    const label = sessionKey(agent)
+    try {
+      const to = mainRouteOf(agent)
+      if (to === undefined) return
+      applyRoute(agent, to, base, label, 'pre-step')
+    } catch (error) {
+      const reason = typeof error?.code === 'string' && error.code !== '' ? error.code : 'unresolved'
+      ledger({ ...base, event: 'route-align-failed', agent: label, reason, via: 'pre-step' })
+    }
+  }
+
+  /**
    * Push the main conversation's route onto an agent that already exists.
    *
    * @param {object} exec - the tool execution.
@@ -614,19 +665,7 @@ export function apply (ctx, rawConfig) {
         ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'main-route-unknown' })
         return
       }
-      const from = routeOf(typeof target.model.current === 'function' ? target.model.current() : undefined)
-      // The common case: nothing changed since the last alignment. Returning
-      // early is what keeps a busy inbox from writing one line per message.
-      if (sameRoute(from, to)) return
-      if (typeof target.model.select !== 'function') {
-        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-select' })
-        return
-      }
-      // No `llm.resolveCallConfig` check: this route is already running in the
-      // conversation, so validating it against the catalog would only add a way
-      // for alignment to fail on a model the host is demonstrably serving.
-      target.model.select(to)
-      ledger({ ...base, event: 'route-aligned', agent: name, from, to })
+      applyRoute(target, to, base, name, 'pre-execute')
     } catch (error) {
       const reason = typeof error?.code === 'string' && error.code !== '' ? error.code : 'unresolved'
       ledger({ ...base, event: 'route-align-failed', agent: name, reason })
@@ -1122,6 +1161,17 @@ export function apply (ctx, rawConfig) {
       // payloads that predate the field.
       const turnNow = Number.isFinite(payload?.turn) ? payload.turn : countTurns(payload?.messages)
       enterTurn(snap, turnNow)
+
+      // A subagent keeps the route it was created with, so a conversation that
+      // switches models leaves every child it already has on the old one for
+      // the rest of its life. This is the child's own step — the last moment
+      // before its next request is prepared — so aligning here is what makes
+      // "the next task it receives" follow the main conversation. The main
+      // conversation is skipped by the parent check: its route is the target,
+      // not a follower.
+      if (live.followMainModel !== false && parentSessionOf(payload?.agent) !== undefined) {
+        await alignSelfRoute(payload?.agent, { session: key, turn: snap.turn, step: payload?.step })
+      }
 
       const notices = []
 

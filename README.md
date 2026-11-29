@@ -88,7 +88,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理：spawn 时插件会拿这次的 `description` 去查花名册，查得到候选就拒一次 `TEAM_REUSE_REQUIRED`，直到本轮调用过 `team_roster action=match`。`new` 每次都新派，整条闸门关掉。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
 | `preflightCheck` | 派之前先让主对话把这次要派的任务读回来核一遍。开 → `spawn` 前必须调用过 `team_task_get`，且回读结果里四项都得过：任务还在（不是 `completed` / `deleted`）、`write_scopes` 非空、`description` 至少 20 字、`blocked_by` 为空。没过就拒一次 `TEAM_PREFLIGHT_REQUIRED`，理由里点名哪几项不合格，先去 `team_task_update action=edit` 改好再派。四项全过台账记 `preflight`（`ok: true`）；回读但没过也记（`ok: false` + `problems` 条数），事后能复盘当时查没查。关 → 整条闸门与那段 prompt 一起消失 | `false` |
 | `sessions` | 会话级覆盖列，形如 `{"会话id":{"dispatchOn":true,"dispatchMode":"A"}}`，由界面两半自动维护，不是手改项 | `''` |
-| `followMainModel` | 主对话换了模型之后，子代理要不要跟着换。开 → 新派的子代理用新模型，**已经存在的子代理**在下一次被 `send_message` 唤醒时路由也会被推成主对话当前那条（`agent.model.select`，台账记 `route-aligned`）；关 → 一切都不动，按 `subagentModel` 来。两件事要分开：创建那一刻的路由由宿主定、插件改不了（`subagent` 的参数在 `tools/pre-execute` 之前就深冻结了）；**已存在的 agent 换路由是能做到的**，走 `tools/pre-execute`，见「子代理换模型：跟随是真的跟随」 | `true` |
+| `followMainModel` | 主对话换了模型之后，子代理要不要跟着换。开 → **已经存在的子代理**在下一次接到活时，路由被推成主对话当前那条（`agent.model.select`，台账记 `route-aligned`）；关 → 一切都不动，按 `subagentModel` 来。创建那一刻的路由由宿主定、插件改不了（`subagent` 的参数在 `tools/pre-execute` 之前就深冻结了）；**已存在的 agent 换路由是能做到的**，见「子代理换模型：跟随是真的跟随」 | `true` |
 | `subagentModel` | `same` 跟随主对话；具体值只能作为**要求**写进 prompt 与台账（参数已冻结，插件改不了） | `same` |
 | `subagentReasoning` | 同上，推理强度 | `same` |
 | `subagentGoalMode` | 打开后，每次派发的 prompt 首段必须原样带上目标模式指令（`create_goal` → 按轮推进 → `update_goal`） | `false` |
@@ -132,15 +132,19 @@ bash scripts/install-local.sh web        # 或指定 profile
 
 **第一层是文字。** 开着写「## 模型跟随主对话」，关着写「## 模型不跟随主对话」。这层没变。
 
-**第二层是实装。** `tools/pre-execute` 里会调 `alignRoute`，把主对话当前的 provider / model / reasoningEffort 推给一个**已经存在**的子代理。这层只对已存在的 agent 有效，下面五件事决定了它的边界。
+**第二层是实装。** 两处会调对齐：子代理**自己的** `agent/pre-step`（主路，下面详说），和 `tools/pre-execute` 里指向队友的 `send_message`。两者都把主对话当前的 provider / model / reasoningEffort 推给一个**已经存在**的子代理。这层只对已存在的 agent 有效，下面几件事决定了它的边界。
 
 **只有已存在的子代理能被对齐。** `subagent` / `subagent_fork` 那一刻孩子还不存在，创建时的路由由宿主决定——参数在 `tools/pre-execute` 之前就深冻结了，插件改不了。所以对齐只发生在「给一个已经在的队友发消息」这种调用上。
 
-**触发点与条件。** 在 `tools/pre-execute`，`live.enabled` 为真、`live.followMainModel !== false`、且调用参数里有 `args.agent`（`send_message` 这类指向队友的调用）时才跑。spawn 类的调用没有 `args.agent`，它从零建路由，不走这条路。
+**为什么主路挂在子代理自己的 `agent/pre-step` 上。** 最初只有 `tools/pre-execute` 一条路，条件是调用参数里有 `args.agent`——也就是只有 `send_message` 才会经过。上线之后台账里 `send_message` 的调用数是 **0**：模型派活从来都是 `subagent` 新开一个，而不是叫醒旧的。于是那条路一次都没执行过，`route-aligned` 也是 0 行。而队友真正被唤醒的场景本来就不过派发方的手：它自己队列里的下一步活、一次重试、它自己领到的任务，全都直接进它自己的 `pre-step`。那是它下一次请求装配前的最后一刻，也正是「下一次接到任务」的字面意思。
 
-**链路。** `args.agent` 名字 → `subagents.resolveName(caller, name, signal)` → `ctx.get('agents').get(targetId)` → `target.model.select({ provider, model, reasoningEffort? })`。取不到 `exec.signal` 时用 `new AbortController().signal` 兜底，不是跳过——没有信号的调用也得能对齐。
+**主路：子代理自己的 `agent/pre-step`。** 条件是 `live.enabled` 为真、`live.followMainModel !== false`、且这个 agent 的 `session.header.origin === 'subagent'`（用 `parentSessionOf` 判断，它同时会爬到能点开关的那个会话去读配置）。主对话自己不会被对齐——它的路由是目标，不是跟随者。
 
-**路由一致就什么都不做，也不记账。** 这条是必须的：同一个队友的收件箱一天可能收到几十条消息，每条都写一行 `route-aligned` 会把台账冲成噪声。所以先读 `target.model.current()`，`sameRoute(from, to)` 成立就直接 return，一行日志都不写。
+**辅路：`tools/pre-execute` 里的 `send_message`。** 同一个 `applyRoute`，条件是 `args.agent` 有值。它现在多半不会命中，但留着：等哪天模型真的开始复用旧队友，这条路不用再补一遍。
+
+**链路。** 主路：`payload.agent` 直接就是子代理自己的 Agent 对象 → `ctx.get('subagents').rootOf(agent)` → `root.model.current()` 拿主对话路由 → `agent.model.select(...)`。辅路：`args.agent` 名字 → `subagents.resolveName(caller, name, signal)` → `ctx.get('agents').get(targetId)` → 同样落到 `applyRoute`。取不到 `exec.signal` 时用 `new AbortController().signal` 兜底，不是跳过——没有信号的调用也得能对齐。
+
+**路由一致就什么都不做，也不记账。** 这条对主路更要紧：`pre-step` 是每一步都跑的，一个跑了 200 步的子代理会写 200 行。所以先读 `agent.model.current()`，`sameRoute(from, to)` 成立就直接 return，一行日志都不写。辅路同理——同一个队友的收件箱一天可能收到几十条消息。
 
 **任何一步失败都放行，只记账。** 对齐是给派发做改进，从来不是给队友发消息的前提。失败按原因分：
 
@@ -151,8 +155,10 @@ bash scripts/install-local.sh web        # 或指定 profile
 | 目标没有 `select` 能力 | `route-align-failed` / `no-select` | 目标保持原路由 |
 | 名字解析失败（如 `AGENT_NAME_NOT_FOUND`） | `route-align-failed` / 该错误码 | 照常发消息，让宿主自己报它的错 |
 | 其它异常 | `route-align-failed` / `unresolved` | 照常发消息 |
+| 主路：agent 身上没有 `model` | 不记账 | 安静跳过，每一步都记会灌满台账 |
+| 主路：主对话路由读不到 | 不记账 | 同上，一个读不到的根会永久刷 |
 
-对齐成功后写一行 `route-aligned`，带 `agent`、`from`、`to` 三个字段，能直接看出换了什么。
+对齐成功后写一行 `route-aligned`，带 `agent`、`from`、`to`、`via`（`pre-step` 或 `pre-execute`）四个字段，能直接看出是哪条路、换了什么。
 
 这里不查 `llm.resolveCallConfig`：这条路由本来就在当前会话里跑着，拿目录去校验一条宿主正在服务的模型，只会凭空造出一个对齐失败点。
 
@@ -243,7 +249,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 | `verify-injection.mjs` | 38 通过 0 失败 |
 | `render-fixtures.mjs` | EXIT=0 |
 
-合计 **579 项，0 失败**（211 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
+合计 **584 项，0 失败**（216 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
 所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
 （插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
@@ -258,7 +264,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
 
-这五个不参与上表那 579 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
+这五个不参与上表那 584 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
 
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
@@ -288,7 +294,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 | 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
 | `preflightCheck` | 开 → 「## 派发前先回读任务」（派之前用 `team_task_get` 读回目标任务，核四件事，有问题先改）。关掉时这一段整段不出现，不是留个空壳 |
 | `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
-| `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换）；关 → 「## 模型不跟随主对话」（按固定模型来）。开的时候不只是这段文字：`tools/pre-execute` 还会真去对齐已存在子代理的路由，见「子代理换模型：跟随是真的跟随」 |
+| `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换）；关 → 「## 模型不跟随主对话」（按固定模型来）。开的时候不只是这段文字：子代理自己的 `agent/pre-step` 会真去对齐路由，见「子代理换模型：跟随是真的跟随」 |
 | `meaningfulSubject` | 开 → 「## 子代理要有名字」（`roster-parse` 这种，不用 `t1`/`t2`/`agent-1`） |
 | `litterNudges` / `redispatchNudge` | 关掉哪一个，就在「## 本会话关掉的提醒」里点名说清，不留含糊 |
 | `maxBlockedPerTurn` | 「## 本会话的上限」写明每轮最多拦几次，以及放行是防死锁、不是许可 |
@@ -393,7 +399,7 @@ bash scripts/uninstall-local.sh desktop 20261127-194238       # 或指定时间�
 | 设置表单项数（`FORM_FIELDS`） | 22 | 同上，把 `DEFAULTS` 换成 `FORM_FIELDS`，取 `.length` |
 | 设置页分组 / 快捷面板可写控件 | 四组（`group.policy` `group.runtime` `group.purge` `group.files`）/ 8 个（2 下拉 + 6 开关） | `grep -n "'group\." client.js`；`grep -cE "^\s+(item|picker)\('" client.js` |
 | 台账列数 | 子智能体十列 / 任务板五列 | `grep -n "COLUMNS = \[" src/ui.js`；`grep -n "const columns = \['id'" client.js` |
-| 测试条数 | smoke 211 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 579 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
+| 测试条数 | smoke 216 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 584 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
 
 ## 许可
 
