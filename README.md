@@ -150,13 +150,16 @@ bash scripts/install-local.sh web        # 或指定 profile
 
 | 情况 | 台账 `event` / `reason` | 后果 |
 |---|---|---|
-| 目标没有活的 Agent 对象（停着、已结束） | `route-align-failed` / `not-live` | 照常发消息，下次唤醒它时再对齐 |
+| 辅路：子代理还没被宿主实例化（停着、已结束） | `route-align-failed` / `no-agent` | 照常发消息；它自己的下一步 `pre-step` 会补上对齐 |
+| 辅路：Agent 对象在，但身上没有 `model` | `route-align-failed` / `no-model` | 目标保持原路由。和上一行分开记，因为这是契约问题、不是时机问题 |
 | 主对话当前路由读不到 | `route-align-failed` / `main-route-unknown` | 不猜，目标保持原路由 |
 | 目标没有 `select` 能力 | `route-align-failed` / `no-select` | 目标保持原路由 |
 | 名字解析失败（如 `AGENT_NAME_NOT_FOUND`） | `route-align-failed` / 该错误码 | 照常发消息，让宿主自己报它的错 |
 | 其它异常 | `route-align-failed` / `unresolved` | 照常发消息 |
 | 主路：agent 身上没有 `model` | 不记账 | 安静跳过，每一步都记会灌满台账 |
 | 主路：主对话路由读不到 | 不记账 | 同上，一个读不到的根会永久刷 |
+
+**每条失败都带 `via`**（`pre-execute` 或 `pre-step`），说清是哪条路记的。早先没有这个字段时，`not-live` 混着两条路的事实、也混着「没实例化」和「没 model」两种原因，读台账只能猜——35 条记录读下来还是不知道错在哪。现在按 `via` + `reason` 两组维度都能切。
 
 对齐成功后写一行 `route-aligned`，带 `agent`、`from`、`to`、`via`（`pre-step` 或 `pre-execute`）四个字段，能直接看出是哪条路、换了什么。
 
@@ -243,13 +246,13 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 
 | 文件 | 实测 |
 |---|---|
-| `smoke.mjs` | 211 通过 0 失败 |
+| `smoke.mjs` | 217 通过 0 失败 |
 | `ui-selftest.mjs` | 249 通过 0 失败 |
 | `client-residue.mjs` | 81 通过 0 失败 |
 | `verify-injection.mjs` | 38 通过 0 失败 |
 | `render-fixtures.mjs` | EXIT=0 |
 
-合计 **584 项，0 失败**（216 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
+合计 **585 项，0 失败**（217 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
 所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
 （插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
@@ -264,7 +267,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
 
-这五个不参与上表那 584 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
+这五个不参与上表那 585 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
 
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
@@ -399,7 +402,7 @@ bash scripts/uninstall-local.sh desktop 20261127-194238       # 或指定时间�
 | 设置表单项数（`FORM_FIELDS`） | 22 | 同上，把 `DEFAULTS` 换成 `FORM_FIELDS`，取 `.length` |
 | 设置页分组 / 快捷面板可写控件 | 四组（`group.policy` `group.runtime` `group.purge` `group.files`）/ 8 个（2 下拉 + 6 开关） | `grep -n "'group\." client.js`；`grep -cE "^\s+(item|picker)\('" client.js` |
 | 台账列数 | 子智能体十列 / 任务板五列 | `grep -n "COLUMNS = \[" src/ui.js`；`grep -n "const columns = \['id'" client.js` |
-| 测试条数 | smoke 216 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 584 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
+| 测试条数 | smoke 217 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 585 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
 
 ## 许可
 

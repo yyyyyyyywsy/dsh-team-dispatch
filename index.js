@@ -638,7 +638,7 @@ export function apply (ctx, rawConfig) {
     if (!caller || typeof caller !== 'object') {
       // A host that stops handing over `agent` would silence the whole feature,
       // and "why didn't the setting do anything" deserves a row to point at.
-      ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-caller' })
+      ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-caller', via: 'pre-execute' })
       return
     }
     try {
@@ -646,7 +646,7 @@ export function apply (ctx, rawConfig) {
       if (!subagents || typeof subagents.resolveName !== 'function') {
         // The nasty one: without this row a missing service fails silently for
         // as long as the build stays installed, and there is no evidence at all.
-        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-subagents-service' })
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-subagents-service', via: 'pre-execute' })
         return
       }
       // `resolveName` wants a signal; a call that arrives without one must still
@@ -656,19 +656,33 @@ export function apply (ctx, rawConfig) {
       const target = ctx.get('agents')?.get(targetId)
       // A parked child has no live Agent object to select onto. Not a failure
       // worth retrying in place: the next call that wakes it runs this again.
-      if (!target || !target.model) {
-        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'not-live' })
+      //
+      // The two halves of `!target || !target.model` answer different questions
+      // and used to share one reason, which made the ledger useless for exactly
+      // the thing it was being read for. `no-agent` is the parked case: the host
+      // has not instantiated the child yet, so there is nothing to select onto
+      // and its own pre-step is the moment that will do it. `no-model` is the
+      // contract case: the Agent object is there but carries no model, which
+      // would mean alignment can never work through this hook at all. A mixed
+      // `not-live` count cannot tell those apart, and guessing wrong sends the
+      // next version chasing the wrong hook.
+      if (!target) {
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-agent', via: 'pre-execute' })
+        return
+      }
+      if (!target.model) {
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'no-model', via: 'pre-execute' })
         return
       }
       const to = mainRouteOf(caller)
       if (to === undefined) {
-        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'main-route-unknown' })
+        ledger({ ...base, event: 'route-align-failed', agent: name, reason: 'main-route-unknown', via: 'pre-execute' })
         return
       }
       applyRoute(target, to, base, name, 'pre-execute')
     } catch (error) {
       const reason = typeof error?.code === 'string' && error.code !== '' ? error.code : 'unresolved'
-      ledger({ ...base, event: 'route-align-failed', agent: name, reason })
+      ledger({ ...base, event: 'route-align-failed', agent: name, reason, via: 'pre-execute' })
     }
   }
 
