@@ -136,12 +136,36 @@ export function createStore () {
 }
 
 /**
+ * Whether a `role: 'user'` message came from the person rather than from a
+ * plugin that injected one.
+ *
+ * This has to be a whitelist. The blacklist that used to live here skipped any
+ * `source.kind` starting with `plugin`, which covers our own notices and
+ * fast-mode's, but plugin namespaces share no prefix: dsh-ops injects
+ * `dsh-ops:step-tail`, and that got read as a real user message, so every
+ * injected tail looked like the person had spoken. The host reaches the same
+ * conclusion the other way round in its `fromUser`: a missing source, a missing
+ * kind, and `kind: 'user'` are the person; everything else is machinery.
+ *
+ * @param {unknown} message - one entry of `payload.messages`.
+ * @returns {boolean} true when the message came from the person.
+ */
+export function isHumanMessage (message) {
+  if (!message || typeof message !== 'object') return false
+  if (message.role !== 'user') return false
+  const source = message.source
+  if (!source || typeof source !== 'object') return true
+  return source.kind === undefined || source.kind === 'user'
+}
+
+/**
  * Count the human turns a session has taken.
  *
  * `agent/pre-step` carries no turn number, so the boundary has to be derived:
- * the number of user messages that were not written by a plugin. Plugin notices
- * (this one's reminders included) must not advance it, or every reminder would
- * pretend to be a new turn and reset the per-turn caps.
+ * the number of messages the person actually wrote, as judged by
+ * isHumanMessage. Injected notices (this one's reminders included) must not
+ * advance it, or every reminder would pretend to be a new turn and reset the
+ * per-turn caps.
  *
  * @param {unknown} messages - `payload.messages`.
  * @returns {number} how many claimed user messages there are.
@@ -152,8 +176,7 @@ export function countTurns (messages) {
   for (const message of messages) {
     if (!message || typeof message !== 'object') continue
     if (message.role !== 'user') continue
-    const kind = message.source && typeof message.source === 'object' ? message.source.kind : undefined
-    if (typeof kind === 'string' && kind.startsWith('plugin')) continue
+    if (!isHumanMessage(message)) continue
     turns += 1
   }
   return turns

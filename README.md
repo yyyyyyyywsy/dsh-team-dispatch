@@ -330,7 +330,9 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 - **一轮一条 `turn`，不是每步一条。** 一步常常只是一个工具调用，每步一行会把对话埋掉。判据是 `snap.presenceTurn !== snap.turn`，`presenceTurn` 在 `src/state.js` 的 `emptySnapshot()` 里初始成 `-1`。
 - **每个由头各记一个戳，只有自己写自己的。** `settings` 比签名、`reply` 记 `presenceReply`、`user` 记 `presenceUserSig`（用户消息内容的指纹，不是 turn 号——宿主 turn 会卡住，卡住之后靠 turn 判据就再也说不出「你插了话」）。这里踩过一个真坑：最初命中之后无差别写满所有戳，结果首轮那条 `turn` 把 `presenceReply` 也占了，于是「子代理回报」永远被判成「已经说过了」，那条一次都不会出现——**四组断言全绿，功能是死的**。现在只有 `presenceWhy === 'reply'` 时才写 `presenceReply`。
 - **`reply` 的判据必须是 `resultTurn === snap.turn`。** 写成 `resultTurn !== undefined` 的话，上一轮那次回报会在本轮每一步都重播一遍。
-- **`user` 的判据是宿主的 `payload.turn`，不是数 `messages` 里的用户条数。** `pre-step` 收到的 `messages` 是**这一步之前**的那批历史，你刚打进去的那句还没进来——按条数数，插话永远不改变计数，`user` 这条就一次都不会发。真踩过：台账里 `turn` 四条、`reply` 一条，`user` 与 `settings` 各 0 条，而当时连插了六句。现在 `index.js` 读 `payload.turn`（宿主本来就在发，`step` 也一直是从这儿读的），读不到才回落数条数。
+- **`user` 的判据是消息指纹，不是 `payload.turn`，也不是数 `messages` 里的用户条数。** `pre-step` 收到的 `messages` 是**这一步之前**的那批历史，你刚打进去的那句还没进来——按条数数，插话永远不改变计数，`user` 这条就一次都不会发。真踩过：台账里 `turn` 四条、`reply` 一条，`user` 与 `settings` 各 0 条，而当时连插了六句。现在 `index.js` 读 `payload.turn` 定轮次边界，插话本身靠**消息指纹**判（`userSigOf`，有 `id` 用 `id`，否则按内容算长度 + FNV-1a）——宿主 turn 会卡住，卡住之后靠 turn 就再也说不出「你插了话」。
+
+- **「谁的发言」用白名单，只认 `source` 缺失、`kind` 缺失、`kind: 'user'`。** 原来是黑名单，跳过 `kind` 以 `plugin` 开头的。插件命名空间没有统一前缀：`dsh-ops` 注入的是 `dsh-ops:step-tail`，于是每一条注入都被当成用户发言——台账 321 条收据里 198 条 `reason=user`，用户看到的就是「我明明没插话，它说我插话了」。现在 `isHumanMessage(message)` 一处判定，`userSigOf` 与 `countTurns` 共用，和宿主的 `fromUser` 同口径。
 - **排在最后。** 催收、催删、连续派发三类提醒是「欠着的活」，只扫第一行的人必须先看到它们；收据往后放。这不只是排版问题：`工具/smoke.mjs:368` 那版催收断言按 `notices[0]` 取，收据排最前就会被当成催收取走；现在改成按 `source.summary === CODE.LITTER_NUDGE` 精确筛。给这个通道加东西的人得同时看一眼那些断言。
 - **`summary` 上限 120 字**（`index.js` 的 `SUMMARY_MAX`，宿主折叠行的截断上限）；六种前缀实测最长 30 字。
 - **`kind` 必须是 `plugin:<name>`。** 裸 `kind: 'plugin'` 会被会话格式 v4 的编码器拒掉，报 `SessionFormatError: format v4 message requires a producer-owned source kind`；而且它是在落盘事件时抛的、跑在 `agent/pre-step` 处理器之外，表现是整个 turn 失败。

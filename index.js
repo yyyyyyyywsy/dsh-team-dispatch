@@ -50,6 +50,7 @@ import {
   createStore,
   countTurns,
   enterTurn,
+  isHumanMessage,
   applyTeamEvent,
   clearPurge,
   completedTasks,
@@ -256,6 +257,10 @@ function createNoticeMessage (text, summary) {
  * 不变，换了一条就变。优先用 message.id，没有 id 就按内容算长度 + FNV-1a +
  * 前 160 字，够区分两条不同的发言。
  *
+ * 谁的发言由 isHumanMessage 判，不在这里再判一次——那边是白名单，只认
+ * source 缺失、kind 缺失、kind: 'user'。黑名单挡不住插件：dsh-ops 注入的
+ * kind 是 'dsh-ops:step-tail'，不以 plugin 开头，被当成真人发言说了整整一版。
+ *
  * @param {unknown} messages - payload.messages。
  * @returns {string} 指纹，没有用户消息时是空串。
  */
@@ -264,9 +269,7 @@ function userSigOf (messages) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
     if (!message || typeof message !== 'object') continue
-    if (message.role !== 'user') continue
-    const kind = message.source && typeof message.source === 'object' ? message.source.kind : undefined
-    if (typeof kind === 'string' && kind.startsWith('plugin')) continue
+    if (!isHumanMessage(message)) continue
     if (typeof message.id === 'string' && message.id !== '') return message.id
     const body = JSON.stringify(message.content) ?? ''
     let hash = 0x811c9dc5
@@ -1093,6 +1096,7 @@ export const __internals = Object.freeze({
   resolveConfig,
   insertAfterClaimed,
   createNoticeMessage,
+  isHumanMessage,
   TOOL_NAMES,
   decideSerialAck,
 })
