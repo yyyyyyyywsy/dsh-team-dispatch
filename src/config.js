@@ -94,6 +94,9 @@ export const DEFAULTS = Object.freeze({
   purgeNudgeLimit: 2,
   showCompletedInPanel: false,
   purgeArchive: true,
+  // 派发前先回读任务。默认关：打开之后每次派发前要多调一次 team_task_get，
+  // 有人就是不想多这一步。关掉等于不检查，直接派。
+  preflightCheck: false,
 })
 
 /**
@@ -113,6 +116,7 @@ export const FORM_FIELDS = Object.freeze([
   'defaultDispatchOn',
   'dispatchMode',
   'reusePolicy',
+  'preflightCheck',
   'followMainModel',
   'subagentModel',
   'subagentReasoning',
@@ -257,6 +261,10 @@ export function configOverridesFor (raw, sessionId) {
   const overrides = {}
   if (typeof own.dispatchOn === 'boolean') overrides.dispatchOn = own.dispatchOn
   if (DISPATCH_MODES.includes(own.dispatchMode)) overrides.dispatchMode = own.dispatchMode
+  // 快捷面板把开关写进 sessions 这一列的 per-session 记录，这里不映射的话
+  // 面板上点了就跟没点一样——0.4.x 之前面板里几项设置「存得进读不出」正是
+  // 这个原因。加了新键就要在这里加一行，否则它永远只是设置页上的默认值。
+  if (typeof own.preflightCheck === 'boolean') overrides.preflightCheck = own.preflightCheck
   return Object.keys(overrides).length === 0 ? undefined : overrides
 }
 
@@ -277,6 +285,7 @@ const BOOLEAN_FIELDS = Object.freeze({
   litterNudges: true,
   redispatchNudge: true,
   resumeInterrupted: true,
+  preflightCheck: false,
   autoPurgeCompleted: true,
   showCompletedInPanel: false,
   purgeArchive: true,

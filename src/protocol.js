@@ -23,6 +23,7 @@ export const CODE = Object.freeze({
   RECHECK_NUDGE: 'TEAM_RECHECK_NUDGE',
   PRESENCE: 'TEAM_PRESENCE',
   REUSE_REQUIRED: 'TEAM_REUSE_REQUIRED',
+  PREFLIGHT_REQUIRED: 'TEAM_PREFLIGHT_REQUIRED',
 })
 
 /** The three closed exceptions where working serially is legitimate. */
@@ -139,6 +140,25 @@ send_message 带上「上次之后发生了什么 / 卡在哪 / 下一步做什�
 }
 
 /**
+ * 派发前检查那一段。
+ *
+ * 关掉时返回空串，一个字都不占——用户要的是「关闭就是不检查」，不是「关掉了但
+ * prompt 里还留着一段讲检查的话」。留着那段话等于让模型自己决定听不听。
+ *
+ * @param {boolean} on
+ * @returns {string}
+ */
+export function preflightSection (on) {
+  if (on !== true) return ''
+  return `## 派发前先回读任务
+本会话打开了「派发前先检查」：spawn 之前必须先用 team_task_get 把要派的任务读回来。
+读回来核对四件事——任务还在（不是 completed / deleted）、write_scopes 非空、
+description 写得清验收标准、blocked_by 为空。四项全过才算检查完，闸门才放行。
+任何一项不过，先用 team_task_update action=edit 改好它再派。带着一条缺写作用域、
+或者被上游挡着的任务派出去，回来的东西你没法验收。`
+}
+
+/**
  * The model-visible rule text.
  *
  * 按会话的实际选项拼装，而不是返回一个常量：用户改一个开关，下一次请求装配
@@ -149,6 +169,7 @@ send_message 带上「上次之后发生了什么 / 卡在哪 / 下一步做什�
  * @param {'reuse'|'new'} [options.reusePolicy] - 复用策略。
  * @param {boolean} [options.redispatch] - 连续派发规则是否写进去。
  * @param {boolean} [options.resume] - 子代理中断后先救还是自己接手。
+ * @param {boolean} [options.preflightCheck] - 派发前是否要先回读任务。
  * @param {boolean} [options.litterNudges] - 催收提醒是否开着。
  * @param {boolean} [options.purgeNudges] - 催删提醒是否开着。
  * @param {number} [options.maxBlockedPerTurn] - 每轮拦截上限，写进"关不掉的部分"。
@@ -158,6 +179,7 @@ export function buildProtocolText ({
   reusePolicy,
   redispatch,
   resume,
+  preflightCheck,
   litterNudges,
   purgeNudges,
   maxBlockedPerTurn,
@@ -166,6 +188,10 @@ export function buildProtocolText ({
   blocks.push(reuseSection(reusePolicy === 'new' ? 'new' : 'reuse'))
   blocks.push(redispatchSection())
   blocks.push(resumeSection(resume))
+  // 关掉时这一段是空串，不能 push：join('\n\n') 会把空串也当成一段，
+  // 白白多出两个空行。用户关掉的就是「不检查」，prompt 里连位置都不该留。
+  const preflight = preflightSection(preflightCheck)
+  if (preflight !== '') blocks.push(preflight)
   // 两条提醒被关掉时，上面「会被拒绝 / 会被催的情况」里对应的行就是假话。
   // 与其留着让人以为会被催，不如明说这一条没开。
   if (litterNudges === false || purgeNudges === false || redispatch === false) {

@@ -13,6 +13,7 @@
 | 协议段常驻注入 | `systemPrompt.section`，`order: 210`（排在 fast-mode 的 `520` 之前，调度规则先于提速规则被读到） |
 | 没有任务板记录就 spawn | 拒绝，`TEAM_DISPATCH_REQUIRED` |
 | 花名册里有职责重叠的老代理、本轮还没查过花名册就 spawn | 拒绝，`TEAM_REUSE_REQUIRED` |
+| 打开了派发前检查、本轮还没回读过任务就 spawn | 拒绝，`TEAM_PREFLIGHT_REQUIRED` |
 | 建任务不带 `write_scopes` | 拒绝，`TEAM_TASK_NEEDS_SCOPE` |
 | `claim` 不带正整数 `expected_revision` | 拒绝，`TEAM_CLAIM_NEEDS_REVISION` |
 | 任务建了不收口 | 下一步提醒，`TEAM_LITTER_NUDGE`（每会话最多 2 次） |
@@ -85,6 +86,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `defaultDispatchOn` | 某会话在 `sessions` 里没有自己的条目时，派发开关的初值 | `true` |
 | `dispatchMode` | `A` 全部派出去、主代理只做拆解与汇总；`B` 主代理也在板上占一条 owner 任务。写进协议附加段，每次请求重算 | `A` |
 | `reusePolicy` | `reuse` 优先唤醒花名册里职责重叠的老代理：spawn 时插件会拿这次的 `description` 去查花名册，查得到候选就拒一次 `TEAM_REUSE_REQUIRED`，直到本轮调用过 `team_roster action=match`。`new` 每次都新派，整条闸门关掉。旧存档的 `reuseExisting` / `alwaysSpawnNew` 仍被识别 | `reuse` |
+| `preflightCheck` | 派之前先让主对话把这次要派的任务读回来核一遍。开 → `spawn` 前必须调用过 `team_task_get`，且回读结果里四项都得过：任务还在（不是 `completed` / `deleted`）、`write_scopes` 非空、`description` 至少 20 字、`blocked_by` 为空。没过就拒一次 `TEAM_PREFLIGHT_REQUIRED`，理由里点名哪几项不合格，先去 `team_task_update action=edit` 改好再派。四项全过台账记 `preflight`（`ok: true`）；回读但没过也记（`ok: false` + `problems` 条数），事后能复盘当时查没查。关 → 整条闸门与那段 prompt 一起消失 | `false` |
 | `sessions` | 会话级覆盖列，形如 `{"会话id":{"dispatchOn":true,"dispatchMode":"A"}}`，由界面两半自动维护，不是手改项 | `''` |
 | `followMainModel` | 主对话换了模型之后，子代理要不要跟着换。开 → 新派的子代理用新模型，**已经存在的子代理**在下一次被 `send_message` 唤醒时路由也会被推成主对话当前那条（`agent.model.select`，台账记 `route-aligned`）；关 → 一切都不动，按 `subagentModel` 来。两件事要分开：创建那一刻的路由由宿主定、插件改不了（`subagent` 的参数在 `tools/pre-execute` 之前就深冻结了）；**已存在的 agent 换路由是能做到的**，走 `tools/pre-execute`，见「子代理换模型：跟随是真的跟随」 | `true` |
 | `subagentModel` | `same` 跟随主对话；具体值只能作为**要求**写进 prompt 与台账（参数已冻结，插件改不了） | `same` |
@@ -225,9 +227,9 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置；这五份脚本只在工作区有一份，不进 npm 包。
 
 ```bash
-node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查（每 6 步一次，派过也说）、路由对齐（七条）、状态重放、配置归一、台账字段
+node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查（每 6 步一次，派过也说）、路由对齐（七条）、派发前检查（十四项）、状态重放、配置归一、台账字段
 node 工具/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
-node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板六项都走 setOwn
+node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板八项都走 setOwn
 node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
 ```
 
@@ -235,13 +237,13 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 
 | 文件 | 实测 |
 |---|---|
-| `smoke.mjs` | 187 通过 0 失败 |
+| `smoke.mjs` | 201 通过 0 失败 |
 | `ui-selftest.mjs` | 249 通过 0 失败 |
 | `client-residue.mjs` | 81 通过 0 失败 |
 | `verify-injection.mjs` | 38 通过 0 失败 |
 | `render-fixtures.mjs` | EXIT=0 |
 
-合计 **555 项，0 失败**（187 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
+合计 **569 项，0 失败**（201 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
 所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
 （插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
@@ -256,7 +258,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
 
-这五个不参与上表那 505 项的统计，也不在 15 份清单里。
+这五个不参与上表那 569 项的统计，也不在 16 份清单里。
 
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
@@ -284,6 +286,7 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 |---|---|
 | `reusePolicy` | `reuse` → 「## 复用优先」（先 `team_roster` match/list，职责重叠就 `send_message` 唤醒）；`new` → 「## 每次新派」（明说不要去翻花名册找可复用的）。这两段不只是文案：`reuse` 时 `decideSpawn` 会真的拦一次 `TEAM_REUSE_REQUIRED` |
 | 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
+| `preflightCheck` | 开 → 「## 派发前先回读任务」（派之前用 `team_task_get` 读回目标任务，核四件事，有问题先改）。关掉时这一段整段不出现，不是留个空壳 |
 | `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
 | `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换）；关 → 「## 模型不跟随主对话」（按固定模型来）。开的时候不只是这段文字：`tools/pre-execute` 还会真去对齐已存在子代理的路由，见「子代理换模型：跟随是真的跟随」 |
 | `meaningfulSubject` | 开 → 「## 子代理要有名字」（`roster-parse` 这种，不用 `t1`/`t2`/`agent-1`） |

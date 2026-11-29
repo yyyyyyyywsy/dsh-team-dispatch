@@ -94,6 +94,11 @@ function emptySnapshot () {
     // 第一个 turn 咨询过之后整场都放行，等于又退回靠自觉。
     rosterMatchTurn: -1,
     rosterMatchedNames: [],
+    // 派发前检查：开了 preflightCheck 时，同一 turn 里必须先把任务读回来
+    // 核对过一次，否则 decideSpawn 不放行。
+    preflightTurn: -1,
+    preflightOk: false,
+    preflightedTask: '',
   }
 }
 
@@ -232,6 +237,129 @@ export function noteRosterMatch (snap, names) {
 export function rosterMatchThisTurn (snap) {
   if (!snap || !Number.isFinite(snap.rosterMatchTurn)) return false
   return snap.rosterMatchTurn >= 0 && snap.rosterMatchTurn === snap.turn
+}
+
+/**
+ * 派发前检查最少要多少字的描述才算「写清了验收标准」。
+ *
+ * 二十字是个不高不低的地方：少到「改一下」这种糊话过不去，多到不逼人写小作文。
+ */
+export const PREFLIGHT_MIN_DESC = 20
+
+/**
+ * 记下一次派发前回读的结论。
+ *
+ * 按 turn 记而不是按 step：一次检查在这一轮里都算数。按 step 记的话，模型回读
+ * 完走了两步又被要求回读一次，那不是在催它检查，是在教它无视这个闸门。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {boolean} ok - 四项检查是否全过。
+ * @param {string} [taskId] - 读的是哪一条任务。
+ */
+export function notePreflight (snap, ok, taskId) {
+  if (!snap) return
+  snap.preflightTurn = snap.turn
+  snap.preflightOk = ok === true
+  snap.preflightedTask = typeof taskId === 'string' ? taskId : ''
+}
+
+/**
+ * 本 turn 是否已经通过派发前检查。
+ *
+ * 只认同一 turn，且只认通过的：回读了但没通过，闸门照样拦——读一遍不等于改好了。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {boolean}
+ */
+export function preflightThisTurn (snap) {
+  if (!snap || !Number.isFinite(snap.preflightTurn)) return false
+  return snap.preflightTurn >= 0 && snap.preflightTurn === snap.turn && snap.preflightOk === true
+}
+
+/**
+ * 从 team_task_get 的结果里抽出完整任务对象。
+ *
+ * `readTaskView` 只留 `status` 和 `id`（它服务的是状态流转），而派发前检查要看
+ * 写作用域、描述、阻塞关系，所以这里另开一条。读不出来返回 null——读不到就不
+ * 算通过，闸门该拦还是拦。
+ *
+ * @param {unknown} result - the `tools/post-execute` result.
+ * @returns {object|null}
+ */
+export function readTaskDetail (result) {
+  if (!result || typeof result !== 'object') return null
+  if (result.isError === true) return null
+  const candidates = []
+  if (result.structured !== undefined) candidates.push(result.structured)
+  if (result.value !== undefined) candidates.push(result.value)
+  if (result.output !== undefined) candidates.push(result.output)
+  const content = Array.isArray(result.content) ? result.content : []
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue
+    if (typeof block.text === 'string' && block.text.trim() !== '') {
+      try {
+        candidates.push(JSON.parse(block.text))
+      } catch {
+        // 不是 JSON 就算了，这一段没东西可读。
+      }
+    }
+    if (block.json !== undefined) candidates.push(block.json)
+  }
+  for (const candidate of candidates) {
+    const detail = unwrapTaskDetail(candidate)
+    if (detail) return detail
+  }
+  return null
+}
+
+/**
+ * 任务详情可能是裸对象、包在 `{ task }` 里、或者包在 `{ tasks: [...] }` 的第一条。
+ *
+ * @param {unknown} value - a candidate payload.
+ * @returns {object|null}
+ */
+function unwrapTaskDetail (value) {
+  if (!value || typeof value !== 'object') return null
+  if (typeof value.status === 'string' && value.status !== '') return value
+  if (value.task && typeof value.task === 'object') return unwrapTaskDetail(value.task)
+  if (Array.isArray(value.tasks) && value.tasks.length > 0) {
+    for (const task of value.tasks) {
+      const detail = unwrapTaskDetail(task)
+      if (detail) return detail
+    }
+  }
+  return null
+}
+
+/**
+ * 派发前那四项检查。
+ *
+ * 返回问题清单而不是布尔：拒绝理由要把问题原样说给模型听，否则它只知道「被拦
+ * 了」，不知道该改哪一样。清单为空就是全过。
+ *
+ * @param {object|null} detail - the task read back by `team_task_get`.
+ * @returns {string[]} 问题描述，空数组表示四项全过。
+ */
+export function preflightProblems (detail) {
+  if (!detail) return ['team_task_get 没读回任务，可能 id 不对或者这条任务已经不在板上。']
+  const problems = []
+  const status = typeof detail.status === 'string' ? detail.status : ''
+  if (status === 'completed' || status === 'deleted') {
+    problems.push(`这条任务已经是 ${status}，别再派出去——换一条，或者先把它 reopen。`)
+  }
+  const scopes = Array.isArray(detail.write_scopes) ? detail.write_scopes : []
+  if (scopes.length === 0) {
+    problems.push('write_scopes 是空的。写清楚这次要动哪些文件或目录，不然两个人同时改同一个文件没人发现。')
+  }
+  const description = typeof detail.description === 'string' ? detail.description.trim() : ''
+  if (description.length < PREFLIGHT_MIN_DESC) {
+    problems.push(`description 只有 ${description.length} 个字，验收标准写不清。补到 ${PREFLIGHT_MIN_DESC} 字以上：做完什么样算完、拿什么验。`)
+  }
+  const blockedBy = Array.isArray(detail.blocked_by) ? detail.blocked_by : []
+  if (blockedBy.length > 0) {
+    problems.push(`还被 ${blockedBy.join('、')} 挡着。上游没做完就派出去，回来的东西没法验收——先做上游，或者把这条的阻塞关系改掉。`)
+  }
+  return problems
 }
 
 /**

@@ -75,6 +75,8 @@ window.__ModuleLoader__.load({
       'panel.title': '派发快捷设置',
       'panel.reusePolicy': '子代理复用策略',
       'panel.reusePolicyDesc': '这个对话里派发时怎么挑人',
+      'panel.preflight': '派发前先检查',
+      'panel.preflightDesc': '派之前先把任务读回来，四项都过了才放行',
       'panel.policy.reuse': '优先复用已有的子代理',
       'panel.policy.new': '始终新派子代理',
       'panel.dispatchMode': '本会话派发模式',
@@ -154,6 +156,8 @@ window.__ModuleLoader__.load({
       'field.dispatchMode.desc': 'A 全部派给团队、主代理只做拆解与汇总；B 主代理也占一条任务。',
       'field.reusePolicy': '子代理复用策略',
       'field.reusePolicy.desc': '复用已有的子代理，还是每次都新开一个。',
+      'field.preflightCheck': '派发前先检查',
+      'field.preflightCheck.desc': '打开之后，派发前必须先用 team_task_get 把任务读回来核对：任务还在、写作用域写了、验收标准写清了、没被上游挡着。四项全过才让派。关掉就是直接派。',
       'field.reusePolicy.reuse': '优先复用已有的子代理',
       'field.reusePolicy.new': '始终新派子代理',
       'field.followMainModel': '跟随主对话换模型',
@@ -213,6 +217,8 @@ window.__ModuleLoader__.load({
       'panel.title': 'Dispatch shortcuts',
       'panel.reusePolicy': 'Subagent reuse policy',
       'panel.reusePolicyDesc': 'How dispatch picks people in this conversation',
+      'panel.preflight': 'Check before dispatching',
+      'panel.preflightDesc': 'Read the task back first; all four checks must pass',
       'panel.policy.reuse': 'Reuse an existing subagent',
       'panel.policy.new': 'Always spawn a new subagent',
       'panel.dispatchMode': 'Stance for this conversation',
@@ -292,6 +298,8 @@ window.__ModuleLoader__.load({
       'field.dispatchMode.desc': 'A sends everything out; B keeps one task with the lead.',
       'field.reusePolicy': 'Subagent reuse policy',
       'field.reusePolicy.desc': 'Reuse an existing subagent, or always start a new one.',
+      'field.preflightCheck': 'Check before dispatching',
+      'field.preflightCheck.desc': 'When on, a dispatch must first read the task back with team_task_get and pass four checks: still open, write scopes written, acceptance criteria written, nothing blocking it upstream. Off means dispatch straight away.',
       'field.reusePolicy.reuse': 'Reuse an existing subagent',
       'field.reusePolicy.new': 'Always spawn a new subagent',
       'field.followMainModel': 'Follow the main model',
@@ -652,7 +660,7 @@ window.__ModuleLoader__.load({
         // Every switch the shortcut panel writes has to survive this list. A key
         // missing here is a row that looks live, accepts the click, and does
         // nothing — the write goes out and the sanitiser drops it on the floor.
-        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel']) {
+        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel', 'preflightCheck']) {
           if (typeof entry[key] === 'boolean') clean[key] = entry[key]
         }
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
@@ -1400,6 +1408,8 @@ window.__ModuleLoader__.load({
       const resume = typeof own.resumeInterrupted === 'boolean' ? own.resumeInterrupted : value.resumeInterrupted !== false
       // 默认开：没写过的会话跟着主对话走，只有明确关掉才用固定模型。
       const followModel = typeof own.followMainModel === 'boolean' ? own.followMainModel : value.followMainModel !== false
+      // 默认关：多一次 team_task_get 有人就是不想要，所以打开才是例外。
+      const preflight = typeof own.preflightCheck === 'boolean' ? own.preflightCheck : value.preflightCheck === true
 
       const mark = (on) => react.createElement(
         'span',
@@ -1478,6 +1488,7 @@ window.__ModuleLoader__.load({
           { value: 'A', labelKey: 'panel.modeA' },
           { value: 'B', labelKey: 'panel.modeB' },
         ], (next) => setOwn({ dispatchMode: next }), canWrite),
+        item('preflight', 'panel.preflight', 'panel.preflightDesc', preflight, () => setOwn({ preflightCheck: !preflight }), canWrite),
         item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setOwn({ autoPurgeCompleted: !purge }), canWrite),
         item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setOwn({ resumeInterrupted: !resume }), canWrite),
         item('followModel', 'panel.followModel', 'panel.followModelDesc', followModel, () => setOwn({ followMainModel: !followModel }), canWrite),
@@ -2243,6 +2254,8 @@ window.__ModuleLoader__.load({
           react.createElement(Field, { key: 'dispatchMode', t, name: 'dispatchMode' }, select('dispatchMode', value.dispatchMode, ['A', 'B'])),
           react.createElement(Field, { key: 'reusePolicy', t, name: 'reusePolicy' },
             choice('reusePolicy', policy, ['reuse', 'new'], 'field.reusePolicy')),
+          react.createElement(Field, { key: 'preflightCheck', t, name: 'preflightCheck' },
+            toggle('preflightCheck', value.preflightCheck)),
         ], 'group.policy.desc'),
         group('group.runtime', [
           // 这一条是下面那个模型字段的前提：跟着主对话走的时候，固定模型只是个兜底。

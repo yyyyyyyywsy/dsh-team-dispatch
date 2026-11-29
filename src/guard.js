@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { rosterMatchThisTurn, taskStats } from './state.js'
+import { preflightThisTurn, rosterMatchThisTurn, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -72,6 +72,28 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       owner,
     }
   }
+  // 派发前检查。用户要的是「派之前先看一眼这活有没有问题」，所以拦的条件是
+  // 「这一轮还没成功回读过任务」。回读了但没过不落 ok 戳，闸门照样拦——读一遍
+  // 不等于改好了。
+  // 放在「板子上有任务」那道放行之前：板子空的时候这条闸门无从满足（没有任务可
+  // 读），那种情况应该落到下面那条「还没有任何团队任务板记录」上，理由更直白。
+  if (cfg.preflightCheck === true && !preflightThisTurn(snap)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.PREFLIGHT_REQUIRED,
+      reason: [
+        `本会话打开了「派发前先检查」，${tool} 被拒绝。`,
+        '下一步：用 team_task_get 把这次要派的任务读回来。读回来会核对四件事——',
+        '任务还在（不是 completed / deleted）、write_scopes 非空、description 写清了',
+        '验收标准、blocked_by 为空。四项全过才算检查完，闸门才放行。',
+        '有问题先 team_task_update action=edit 改好再派，不要带着一条缺写作用域、',
+        '或者被上游挡着的任务派出去。',
+      ].join(''),
+      owner,
+    }
+  }
+
   if (taskStats(snap).created > 0) {
     return { kind: 'allow', event: 'allow', reason: 'task-board-present', owner }
   }

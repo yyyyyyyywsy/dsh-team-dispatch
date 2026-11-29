@@ -63,6 +63,9 @@ import {
   sessionKey,
   taskStats,
   looksLikeUnknownTool,
+  notePreflight,
+  preflightProblems,
+  readTaskDetail,
   toolAdmitted,
   toolName,
 } from './src/state.js'
@@ -175,6 +178,9 @@ function loadConfigSchema () {
       ),
       resumeInterrupted: z.boolean().default(DEFAULTS.resumeInterrupted).volatile().description(
         '子代理中断后先救它 / When a subagent stops on an error, message it to carry on instead of taking the work back. 关掉则由主对话接手剩余工作。',
+      ),
+      preflightCheck: z.boolean().default(DEFAULTS.preflightCheck).volatile().description(
+        '派发前先检查 / Read the task back and recheck it before a dispatch. 打开后 spawn 前必须先 team_task_get 把任务读回来，四项全过才放行：任务还开着、write_scopes 写了、description 写清了验收标准、blocked_by 为空。关掉等于不检查，直接派。',
       ),
       // ---- group 3: files and ledger -----------------------------------
       rosterPath: z.string().default(DEFAULT_ROSTER).volatile().description('花名册路径 / Roster path.'),
@@ -617,6 +623,7 @@ export function apply (ctx, rawConfig) {
             return buildProtocolText({
               reusePolicy: live.reusePolicy,
               resume: live.resumeInterrupted,
+              preflightCheck: live.preflightCheck,
               litterNudges: live.litterNudges,
               purgeNudges: live.autoPurgeCompleted !== false && live.purgeTiming !== 'off',
               maxBlockedPerTurn: live.maxBlockedPerTurn,
@@ -863,6 +870,24 @@ export function apply (ctx, rawConfig) {
           tool, taskBoard: taskStats(snap).created, reason: 'unknown-tool',
         })
         return next()
+      }
+
+      // 派发前检查的回读落戳。读了不算，四项全过才算——所以 ok 是按
+      // preflightProblems 的结果算的，不是按「读到东西了」算的。
+      // 没开这个开关就不落戳：关掉等于不检查，留个戳反而会让闸门以为检查过了。
+      if (tool === 'team_task_get' && live.preflightCheck === true) {
+        const detail = readTaskDetail(result)
+        const problems = preflightProblems(detail)
+        const taskId = detail && typeof detail.id === 'string'
+          ? detail.id
+          : String(readArguments(exec).task_id ?? '')
+        notePreflight(snap, problems.length === 0, taskId)
+        ledger({
+          session: key, turn: snap.turn, event: 'preflight',
+          tool, taskBoard: taskStats(snap).created, reason: taskId,
+          ok: problems.length === 0,
+          problems: problems.length,
+        })
       }
 
       if (tool === BOARD_CREATE) {
@@ -1142,7 +1167,8 @@ export function apply (ctx, rawConfig) {
       // change", and that set is exactly the fields the sentence names.
       const settingsSig = JSON.stringify([
         dispatch, mode, live.reusePolicy, live.redispatchNudge, live.resumeInterrupted,
-        live.meaningfulSubject, live.maxBlockedPerTurn, live.autoPurgeCompleted, live.purgeTiming,
+        live.preflightCheck, live.meaningfulSubject, live.maxBlockedPerTurn,
+        live.autoPurgeCompleted, live.purgeTiming,
       ])
       const userSig = userSigOf(payload?.messages)
       let presenceWhy = ''
