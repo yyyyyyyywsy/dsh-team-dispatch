@@ -91,6 +91,8 @@ window.__ModuleLoader__.load({
       'panel.subjectDesc': '不要用 t1/t2 这类编号当名字',
       'panel.resume': '子代理中断后先救它',
       'panel.resumeDesc': '出错中断先发消息让它继续，不开则由你接手',
+      'panel.deliver': '没干完不许收尾',
+      'panel.deliverDesc': '子代理还在跑或清单没清空时把这一轮顶回去',
       'panel.followModel': '跟随主对话换模型',
       'panel.followModelDesc': '打开后主对话换模型，新派的子代理也跟着换；关掉则用固定模型',
       'panel.detail': '进入详细设置',
@@ -122,12 +124,56 @@ window.__ModuleLoader__.load({
       'task.status.in_progress': '进行中',
       'task.status.completed': '已完成',
       'task.status.deleted': '已删除',
+      'view.requirements': '用户要求清单',
+      'view.requirementsCount': '共 {n} 条 · {open} 条待办',
+      'view.requirementsEmpty': '还没有记录用户需求。用户提了新要求就先记一条：team_requirement action=add text="..."',
+      'view.showDoneRequirements': '显示已完成',
+      'req.col.status': '状态',
+      'req.col.order': '顺序',
+      'req.moveUp': '往上挪一格，越靠上越先做',
+      'req.moveDown': '往下挪一格',
+      'req.status.open': '待办',
+      'req.status.in_progress': '进行中',
+      'req.status.done': '已完成',
+      'req.kind.need': '需求',
+      'req.kind.direction': '方向',
+      'req.kind.note': '说明',
+      'req.kind.constraint': '约束',
+      'req.error': '读不到需求清单：',
+      'req.notesError': '读不到主代理总结的清单：',
+      'view.notes': '主代理总结的清单',
+      'view.notesEmpty': '主代理还没自己梳理出什么。方案、方向、从环境里推出来的约束记到这本：team_requirement action=add list="notes" text="..."',
+      'view.notesCount': '{n} 条',
+      // 这一组里除了约束和方向，还有「说明」。标题只写前两个会把第三条漏在名字外。
+      'view.background': '其他说明',
+      'view.backgroundCount': '{n} 条',
+      'view.backgroundMore': '展开全部 {n} 条',
+      'view.backgroundLess': '收起',
+      'view.backgroundMoreInGroup': '还有 {n} 条',
+      'group.requirements': '用户要求清单',
+      'group.requirements.desc': '记用户从头到尾提的要求，跟任务板分开。有未完成项时每轮注入提醒。',
+      'field.requirementTracking': '启用用户要求清单',
+      'field.requirementTracking.desc': '关掉就不注入、不拦，面板里这块也不显示。',
+      'field.requirementGate': '开工前先梳理需求',
+      'field.requirementGate.desc': '本会话还没记过需求时，team_task_create 和 subagent / subagent_fork 都会先被拒；之后每次插话，新要求没 add 进清单也会再拒一次。',
+      'field.requirementNudge': '有未完成需求时提醒',
+      'field.requirementNudge.desc': '每轮开头提醒还有欠账；关掉只是不提醒，清单本身照常注入。',
+      'field.showCompletedRequirements': '面板里显示已完成需求',
+      'field.showCompletedRequirements.desc': '只影响需求清单这一块。',
+      'field.autoPurgeRequirements': '自动清理已完成需求',
+      'field.autoPurgeRequirements.desc': '开：做完的需求会被清掉；关：一直留着。',
+      'field.requirementPurgeTiming': '需求清理时机',
+      'field.requirementPurgeTiming.desc': '越早清越干净，越晚越不打断当前这一步。',
+      'field.requirementPurgeTiming.off': '不清理',
+      'field.requirementPurgeTiming.next-turn': '下一轮',
+      'field.requirementPurgeTiming.immediate': '立即',
+      'field.requirementDir': '需求清单目录',
+      'field.requirementDir.desc': '一个会话一个 JSON 文件，team_requirement 读写这里。',
       'view.label': '调度',
       'view.title': '子代理台账',
-      'view.dispatchOn': '本会话派发：开',
-      'view.dispatchOff': '本会话派发：关',
       'view.showDone': '显示已完成任务',
-      'view.redispatch': '连续派发',
+      'view.agentsRunningEmpty': '当前没有运行中的子代理。打开「显示未运行子代理」看全部。',
+      'view.showIdle': '显示未运行子代理',
       'tab.loading': '读取中…',
       'tab.route': '模型与推理强度',
       'tab.routeHint': '只对这一条横条生效；写进台账的 requestedModel / requestedReasoning 是期望值。',
@@ -149,7 +195,7 @@ window.__ModuleLoader__.load({
       'group.purge': '已完成任务清理',
       'group.files': '文件与台账',
       'field.mode': '工作模式',
-      'field.mode.desc': 'enforce 拒绝不合规的派发；warn 只记账不拒绝。要彻底停用请用插件列表里的开关。',
+      'field.mode.desc': 'enforce 拒绝不合规的派发；warn 只记账不拒绝。',
       'field.defaultDispatchOn': '新会话默认开启派发',
       'field.defaultDispatchOn.desc': '没有自己开关记录的会话沿用这个值。',
       'field.dispatchMode': '派发模式',
@@ -174,6 +220,10 @@ window.__ModuleLoader__.load({
       'field.meaningfulSubject.desc': '派活时给它起个能看出在做什么的名字，别用 t1/t2 编号。',
       'field.resumeInterrupted': '子代理中断后先救它',
       'field.resumeInterrupted.desc': '出错或卡住时先 send_message 让它接着做；关掉则由主对话接手剩余工作。',
+      'field.deliverGate': '没干完不许收尾',
+      'field.deliverGate.desc': '清单还有没清完的条目时，宿主会把这一轮顶回去再跑一步。子代理还在跑不算——那一轮结束就是等它。关掉等于不拦。',
+      'field.pollGuard': '等子代理时不许轮询',
+      'field.pollGuard.desc': '子代理还在跑的时候，wait_agent 和 list_agents 会被拒（TEAM_POLL_BLOCKED）——它的结果会作为新消息进来，结束这一轮就是等它。关掉则允许反复查状态。',
       'field.maxBlockedPerTurn': '每轮拦截上限',
       'field.maxBlockedPerTurn.desc': '超过就放行并记账，防止把任务锁死。只在 enforce 下生效。',
       'field.litterNudges': '烂尾催收提醒',
@@ -233,6 +283,8 @@ window.__ModuleLoader__.load({
       'panel.subjectDesc': 'No t1/t2 style labels',
       'panel.resume': 'Rescue a stopped subagent',
       'panel.resumeDesc': 'Message it to carry on, or take the work back yourself',
+      'panel.deliver': 'No closing early',
+      'panel.deliverDesc': 'Bounce the turn while a teammate runs or the list is open',
       'panel.followModel': 'Follow the main model',
       'panel.followModelDesc': 'When on, a newly dispatched subagent uses whatever model the main conversation switched to; when off it keeps the fixed one',
       'panel.detail': 'Open the full settings',
@@ -266,10 +318,9 @@ window.__ModuleLoader__.load({
       'task.status.deleted': 'deleted',
       'view.label': 'Dispatch',
       'view.title': 'Subagent ledger',
-      'view.dispatchOn': 'Dispatch here: on',
-      'view.dispatchOff': 'Dispatch here: off',
       'view.showDone': 'Show completed',
-      'view.redispatch': 'Keep dispatching',
+      'view.agentsRunningEmpty': 'No subagent is running right now. Turn on "Show idle subagents" to see them all.',
+      'view.showIdle': 'Show idle subagents',
       'tab.loading': 'Loading…',
       'tab.route': 'Model and effort',
       'tab.routeHint': 'Applies to this row only; requestedModel / requestedReasoning in the ledger are expectations.',
@@ -291,7 +342,7 @@ window.__ModuleLoader__.load({
       'group.purge': 'Completed task cleanup',
       'group.files': 'Files and ledger',
       'field.mode': 'Mode',
-      'field.mode.desc': 'enforce refuses, warn only records. To stop the plugin use the plugin list switch.',
+      'field.mode.desc': 'enforce refuses, warn only records.',
       'field.defaultDispatchOn': 'Dispatch on for a new conversation',
       'field.defaultDispatchOn.desc': 'Used by conversations with no choice of their own.',
       'field.dispatchMode': 'Dispatch stance',
@@ -316,6 +367,10 @@ window.__ModuleLoader__.load({
       'field.meaningfulSubject.desc': 'Ask for a name that says what the work is, not t1/t2.',
       'field.resumeInterrupted': 'Rescue a stopped subagent',
       'field.resumeInterrupted.desc': 'Message it to carry on when it errors out; off means the lead takes the work back.',
+      'field.deliverGate': 'No closing early',
+      'field.deliverGate.desc': 'While the requirement list still has open rows the host bounces the turn so the lead takes one more step. A teammate still running does not count — ending the turn is how you wait for it.',
+      'field.pollGuard': 'No polling while waiting',
+      'field.pollGuard.desc': 'While a teammate is still running, wait_agent and list_agents are refused (TEAM_POLL_BLOCKED): its result arrives as a new message, so ending the turn is how you wait. Off allows repeated status checks.',
       'field.maxBlockedPerTurn': 'Deny ceiling per turn',
       'field.maxBlockedPerTurn.desc': 'Past it the gate allows and records, so nothing deadlocks. Only under enforce.',
       'field.litterNudges': 'Open-task reminder',
@@ -342,6 +397,50 @@ window.__ModuleLoader__.load({
       'field.rosterBackupDir': 'Roster backup directory',
       'field.rosterBackupDir.desc': 'The original file is copied here before every append.',
       'group.session': 'This conversation',
+      'view.requirements': 'User requirements',
+      'view.requirementsCount': '{n} total · {open} open',
+      'view.requirementsEmpty': 'No user requirements recorded yet. When the user asks for something new, record it first: team_requirement action=add text="..."',
+      'view.showDoneRequirements': 'Show completed',
+      'req.col.status': 'Status',
+      'req.col.order': 'Order',
+      'req.moveUp': 'Move up — higher rows go first',
+      'req.moveDown': 'Move down',
+      'req.status.open': 'Open',
+      'req.status.in_progress': 'In progress',
+      'req.status.done': 'Done',
+      'req.kind.need': 'Need',
+      'req.kind.direction': 'Direction',
+      'req.kind.note': 'Note',
+      'req.kind.constraint': 'Constraint',
+      'req.error': 'Could not read the requirement list: ',
+      'req.notesError': 'Could not read the summary list: ',
+      'view.notes': 'What the agent worked out',
+      'view.notesEmpty': 'The agent has not worked anything out yet. Plans, directions and constraints it inferred go on this list: team_requirement action=add list="notes" text="..."',
+      'view.notesCount': '{n}',
+      'view.background': 'Other notes',
+      'view.backgroundCount': '{n}',
+      'view.backgroundMore': 'Show all {n}',
+      'view.backgroundLess': 'Collapse',
+      'view.backgroundMoreInGroup': '{n} more',
+      'group.requirements': 'User requirements',
+      'group.requirements.desc': 'Everything the user asked for, kept apart from the task board. Open items are injected every turn.',
+      'field.requirementTracking': 'Track user requirements',
+      'field.requirementTracking.desc': 'Off means no injection, no gate, and no block in the panel.',
+      'field.requirementGate': 'Gate dispatch on requirements',
+      'field.requirementGate.desc': 'Blocks team_task_create and subagent / subagent_fork until one requirement is recorded this conversation; after that, each new user message must be added to the list before dispatch resumes.',
+      'field.requirementNudge': 'Remind while items are open',
+      'field.requirementNudge.desc': 'Reminds at the start of each turn. Off only drops the reminder, not the list.',
+      'field.showCompletedRequirements': 'Show completed requirements',
+      'field.showCompletedRequirements.desc': 'Affects this block only.',
+      'field.autoPurgeRequirements': 'Auto-purge completed requirements',
+      'field.autoPurgeRequirements.desc': 'On removes a requirement once it is done; off keeps it.',
+      'field.requirementPurgeTiming': 'Requirement purge timing',
+      'field.requirementPurgeTiming.desc': 'Earlier is tidier, later interrupts this step less.',
+      'field.requirementPurgeTiming.off': 'Never',
+      'field.requirementPurgeTiming.next-turn': 'Next turn',
+      'field.requirementPurgeTiming.immediate': 'Immediately',
+      'field.requirementDir': 'Requirement directory',
+      'field.requirementDir.desc': 'One JSON file per conversation, read and written by team_requirement.',
       'save.persistFailed': 'Save failed: the value did not read back',
       'save.notLoaded': 'The configuration has not loaded',
       'save.readonly': 'Not writable right now',
@@ -425,7 +524,10 @@ window.__ModuleLoader__.load({
     const COLUMNS = ['index', 'agent', 'state', 'doing', 'model', 'spend', 'duration', 'cache', 'turns', 'steps']
     const COLUMN_FRACTIONS = [4, 15, 8, 18, 21, 9, 8, 7, 5, 5]
     const NARROW = 640
-    const ROW_PADDING = 32
+    // 表格能用的宽度不是容器宽:外层 .td-view 左右各 4px,.td-view__body 左右各 12px。
+    // 这两笔只有这里算一次,别在各张表里各减一遍,否则改一条 CSS 就得回来找三处。
+    const CHROME_X = 4 * 2 + 12 * 2
+    const ROW_PADDING = CHROME_X
     const COLUMN_GAP = 16
     // Floors, not just proportions: a 5% track is 24px at 640 and "缓存命中"
     // needs 44px, so each column reserves what its own header needs and only the
@@ -439,9 +541,12 @@ window.__ModuleLoader__.load({
     // other says off.
     const MODES = ['enforce', 'warn']
     const PURGE_TIMINGS = ['next-turn', 'immediate', 'off']
+    const REQUIREMENT_PURGE_TIMINGS = ['off', 'next-turn', 'immediate']
     // Same path the host route registers. Kept as a literal here rather than
     // imported, because the client bundle cannot reach the server entry.
     const ROSTER_ROUTE_URL = '/api/team-dispatch/roster'
+    // 需求清单的只读通道，路径跟 index.js 那条一致。
+    const REQUIREMENTS_ROUTE_URL = '/api/team-dispatch/requirements'
 
     function visibleColumns (width) {
       const w = Number.isFinite(width) ? width : NARROW
@@ -458,20 +563,25 @@ window.__ModuleLoader__.load({
     function columnWidths (width) {
       const w = Number.isFinite(width) && width > 0 ? width : 720
       const visible = visibleColumns(w)
-      const content = Math.max(0, w - ROW_PADDING - COLUMN_GAP * Math.max(0, visible.length - 1))
+      const content = Math.max(0, w - CHROME_X - COLUMN_GAP * Math.max(0, visible.length - 1))
       const floors = visible.reduce((sum, column) => sum + COLUMN_MIN_PX[column], 0)
       const total = visible.reduce((sum, column) => sum + COLUMN_FRACTIONS[COLUMNS.indexOf(column)], 0)
-      if (content <= floors) {
-        return visible.map((column) => ({
-          column,
-          px: Math.max(0, Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * content)),
-        }))
+      const rows = content <= floors
+        ? visible.map((column) => ({
+            column,
+            px: Math.max(0, Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * content)),
+          }))
+        : visible.map((column) => ({
+            column,
+            px: COLUMN_MIN_PX[column] + Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * (content - floors)),
+          }))
+      // 每列各自取整会攒出几个 px 的残差,最后一列吃掉它,轨道总和才跟 content 严丝合缝
+      const last = rows[rows.length - 1]
+      if (last !== undefined) {
+        const used = rows.reduce((sum, entry) => sum + entry.px, 0)
+        last.px = Math.max(0, last.px + (content - used))
       }
-      const surplus = content - floors
-      return visible.map((column) => ({
-        column,
-        px: COLUMN_MIN_PX[column] + Math.round((COLUMN_FRACTIONS[COLUMNS.indexOf(column)] / total) * surplus),
-      }))
+      return rows
     }
 
     function gridTemplate (width) {
@@ -516,7 +626,15 @@ window.__ModuleLoader__.load({
      * to advance only when the session projection store happened to publish
      * something, which is why the clock jumped in fits instead of ticking.
      */
-    const TICK_MS = 1000
+    // 250ms 而不是 1000ms：数字按 0.1s 的精度显示，一秒才重画一次的话每次
+    // 直接跳 1.0s，看着就是一卡一卡（req-175）。一秒四帧在台账这种行数下
+    // 不会有任何可感知的开销，而秒表看起来是在走的。
+    const TICK_MS = 250
+
+    // 需求清单的重拉节奏。有活跑着就勤一点，闲下来 15 秒一次——它不是投影，
+    // 没有推送，只能自己问。
+    const REQUIREMENTS_BUSY_MS = 4000
+    const REQUIREMENTS_IDLE_MS = 15000
 
     const PRICES = Object.freeze({
       input: 0.27 / 1e6,
@@ -660,7 +778,7 @@ window.__ModuleLoader__.load({
         // Every switch the shortcut panel writes has to survive this list. A key
         // missing here is a row that looks live, accepts the click, and does
         // nothing — the write goes out and the sanitiser drops it on the floor.
-        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel', 'preflightCheck']) {
+        for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel', 'preflightCheck', 'deliverGate', 'pollGuard']) {
           if (typeof entry[key] === 'boolean') clean[key] = entry[key]
         }
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
@@ -916,6 +1034,15 @@ window.__ModuleLoader__.load({
       catalogError: '',
       roster: undefined,
       rosterError: '',
+      requirements: undefined,
+      // 这两份数据属于哪个会话。store 是全局的一份，切会话时如果新数据还没回来，
+      // 面板会把上一个会话的清单顶上来——用户看到的就是「把别的对话的内容整过来了」。
+      // 数据带着归属走，读的时候只认匹配的那份，对不上就当没有。
+      requirementsFor: undefined,
+      requirementError: '',
+      notes: undefined,
+      notesFor: undefined,
+      notesError: '',
       now: Date.now(),
       listeners: new Set(),
     }
@@ -1015,6 +1142,105 @@ window.__ModuleLoader__.load({
         store.rosterError = ''
       } catch (error) {
         store.rosterError = describeError(error)
+      }
+    }
+
+    /**
+     * 用户要求清单，走插件自己的只读通道。
+     *
+     * 失败不静默：错误写进 store.requirementError，区块顶上直接显示。
+     * 空清单是正常结果，不是错误。
+     */
+    async function readRequirements (sessionId, which = 'user') {
+      if (typeof sessionId !== 'string' || sessionId === '') return []
+      if (typeof fetch !== 'function') return []
+      const notes = which === 'notes'
+      try {
+        const url = `${REQUIREMENTS_ROUTE_URL}?session=${encodeURIComponent(sessionId)}${notes ? '&list=notes' : ''}`
+        const response = await withTimeout(fetch(url, { credentials: 'same-origin' }), 6000, 'requirements')
+        if (response === null || typeof response !== 'object' || response.ok !== true) {
+          store[notes ? 'notesError' : 'requirementError'] = 'http'
+          emit()
+          return []
+        }
+        const body = await response.json()
+        if (body === null || typeof body !== 'object' || body.ok !== true) {
+          store[notes ? 'notesError' : 'requirementError'] =
+            typeof body === 'object' && body !== null && typeof body.error === 'string' ? body.error : 'bad-body'
+          emit()
+          return []
+        }
+        const raw = Array.isArray(body.items) ? body.items : []
+        const items = []
+        for (const item of raw) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.id !== 'string' || item.id === '') continue
+          if (typeof item.text !== 'string' || item.text === '') continue
+          items.push({
+            id: item.id,
+            text: item.text,
+            // 三态原样带过来：面板要能分开「没动」和「在办」，
+            // 而认不出来的一律当 open——宁可多显示一条待办，也别把活藏了。
+            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : 'open'),
+            // 后端只认这四个；认不出来的一律当真需求，宁可多拦一次也别把活漏了。
+            kind: item.kind === 'direction' || item.kind === 'note' || item.kind === 'constraint' ? item.kind : 'need',
+            ts: Number.isFinite(item.ts) ? item.ts : 0,
+          })
+        }
+        store[notes ? 'notes' : 'requirements'] = items
+        store[notes ? 'notesFor' : 'requirementsFor'] = sessionId
+        store[notes ? 'notesError' : 'requirementError'] = ''
+        emit()
+        return items
+      } catch (error) {
+        store[notes ? 'notesError' : 'requirementError'] = describeError(error)
+        emit()
+        return []
+      }
+    }
+
+    // 顺序就是优先级，所以「调优先级」在界面上就是上移一格（req-182）。
+    // 写回之后直接把服务端返回的那份塞进 store：本地自己重排一遍也行，
+    // 但服务端还会顺手处理跳过条目的位置，两边算法不一致时面板会跳一下。
+    async function moveRequirement (sessionId, which, id, direction, neighborId) {
+      if (typeof sessionId !== 'string' || sessionId === '' || typeof fetch !== 'function') return false
+      const notes = which === 'notes'
+      try {
+        const response = await withTimeout(fetch(REQUIREMENTS_ROUTE_URL, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ session: sessionId, list: notes ? 'notes' : 'user', id, direction, neighbor: neighborId }),
+        }), 6000, 'requirements-move')
+        const body = response !== null && typeof response === 'object' && response.ok === true ? await response.json() : null
+        if (body === null || typeof body !== 'object' || body.ok !== true) {
+          store[notes ? 'notesError' : 'requirementError'] =
+            typeof body === 'object' && body !== null && typeof body.error === 'string' ? body.error : 'http'
+          emit()
+          return false
+        }
+        const raw = Array.isArray(body.items) ? body.items : []
+        const items = []
+        for (const item of raw) {
+          if (item === null || typeof item !== 'object') continue
+          if (typeof item.id !== 'string' || item.id === '' || typeof item.text !== 'string') continue
+          items.push({
+            id: item.id,
+            text: item.text,
+            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : 'open'),
+            kind: item.kind === 'direction' || item.kind === 'note' || item.kind === 'constraint' ? item.kind : 'need',
+            ts: Number.isFinite(item.ts) ? item.ts : 0,
+          })
+        }
+        store[notes ? 'notes' : 'requirements'] = items
+        store[notes ? 'notesFor' : 'requirementsFor'] = sessionId
+        store[notes ? 'notesError' : 'requirementError'] = ''
+        emit()
+        return true
+      } catch (error) {
+        store[notes ? 'notesError' : 'requirementError'] = describeError(error)
+        emit()
+        return false
       }
     }
 
@@ -1175,7 +1401,11 @@ window.__ModuleLoader__.load({
 .td-panel__error{margin:2px 8px 4px;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:6px;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
 .td-panel__footer{margin-top:4px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.22));padding-top:6px}
 .td-panel__row--footer{font-size:12px;opacity:.9}
-.td-view{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px;padding:0 4px}
+/* 撑满宿主给的那一格。宿主把 view 塞在一条横向 flex 里，默认 align-items:stretch
+   只在交叉轴上生效，主轴方向不给宽，块级元素就按内容收缩——台账左边有字、右边
+   一大片空白就是这么来的（req-179）。width:100% 把主轴也钉死，max-width:none 挡住
+   宿主可能加的上限，box-sizing 让 padding 不再从宽度里倒扣。 */
+.td-view{display:flex;flex-direction:column;width:100%;max-width:none;box-sizing:border-box;height:100%;min-height:0;font-size:12px;padding:0 4px}
 .td-view__bar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
 .td-view__title{font-size:13px;font-weight:600;margin-right:auto}
 .td-view__body{flex:1;min-height:0;overflow:auto;padding:0 12px 16px}
@@ -1207,7 +1437,7 @@ window.__ModuleLoader__.load({
 .td-cell--model{opacity:.82}
 .td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
 .td-row__head .td-cell--num{text-align:right}
-.td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7}
+.td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7;overflow-wrap:anywhere}
 /* Two blocks, one surface: the agents above, the task board below. The heading
    carries the counts because "how many subagents are there" was a question the
    table could not answer without counting rows. */
@@ -1221,11 +1451,23 @@ window.__ModuleLoader__.load({
 .td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-task[data-status='completed']{opacity:.5}
 .td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}
+.td-task[data-status='done']{opacity:.5}
 .td-task__cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:17px}
 .td-task__subject{font-size:12.5px}
 .td-task__owner{opacity:.82}
 .td-task__status{font-size:11px;opacity:.72}
 .td-task__status[data-open='true']{opacity:.95}
+/* 在办用强调色，但只染文字不铺底：一列铺底的色块会把整张表撕成格子。 */
+.td-task__status[data-status='in_progress']{color:var(--dsh-accent,inherit);opacity:1;font-weight:500}
+.td-task[data-kind='direction'] .td-task__subject,.td-task[data-kind='note'] .td-task__subject,.td-task[data-kind='constraint'] .td-task__subject{opacity:.72}
+/* 需求正文是整句话，不是标签：nowrap 截断在窄容器里会一路顶到边界外，
+   换行到两行既读得完，也保证行宽永远不超过容器。 */
+.td-task__subject--wrap{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:16px;padding:2px 0}
+.td-move__box{display:flex;align-items:center;justify-content:flex-end;gap:2px}.td-move{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:4px;background:transparent;color:inherit;font-size:11px;line-height:1;cursor:pointer}.td-move:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}.td-move[disabled]{opacity:.25;cursor:default}.td-move[disabled]:hover{background:transparent}
+.td-group{margin:2px 0 6px}
+.td-group__head{padding:2px 0;font-size:11px;opacity:.62}
+.td-group__count{opacity:.8}
+.td-group__more{padding:1px 0 3px;font-size:11px;opacity:.5}
 .td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
 .td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
 .td-route__row{display:flex;align-items:center;gap:8px}
@@ -1240,16 +1482,16 @@ window.__ModuleLoader__.load({
 .td-form__promo a{color:inherit;text-decoration:none}
 .td-form__promo a:hover{opacity:1;text-decoration:underline}
 .td-form__promo span{opacity:.5}
-.td-form__field{display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
-.td-form__meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.td-form__field{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-form__meta{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:3px}
 .td-form__label{font-size:13px}
 .td-form__desc{font-size:11px;line-height:1.45;opacity:.62;white-space:normal}
-.td-form__control{flex:none;display:flex;align-items:center;gap:6px;padding-top:2px}
-.td-form__control input:not([type='checkbox']):not([type='radio']),.td-form__control select{min-width:180px;padding:4px 7px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
-.td-form__control input[type='text']{width:320px}
+.td-form__control{flex:0 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding-top:2px}
+.td-form__control input:not([type='checkbox']):not([type='radio']),.td-form__control select{min-width:0;box-sizing:border-box;padding:4px 7px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form__control input[type='text']{width:320px;max-width:100%}
 .td-form__pair{display:inline-flex;align-items:center;gap:8px}
 .td-form__note{font-size:11px;opacity:.62;white-space:nowrap}
-.td-form__control input.td-form__wide{width:460px}
+.td-form__control input.td-form__wide{width:460px;max-width:100%}
 /* The dropdown list is drawn by the OS, not by this stylesheet, so it does not
    inherit our colours. Without color-scheme, Windows paints a light popup under
    our light-on-dark text and the options become unreadable: the option{background}
@@ -1406,6 +1648,8 @@ window.__ModuleLoader__.load({
       const goal = typeof own.subagentGoalMode === 'boolean' ? own.subagentGoalMode : value.subagentGoalMode === true
       const subject = typeof own.meaningfulSubject === 'boolean' ? own.meaningfulSubject : value.meaningfulSubject !== false
       const resume = typeof own.resumeInterrupted === 'boolean' ? own.resumeInterrupted : value.resumeInterrupted !== false
+      // 默认开：这条是用户点名要的硬拦，只有明确关掉才不拦。
+      const deliver = typeof own.deliverGate === 'boolean' ? own.deliverGate : value.deliverGate !== false
       // 默认开：没写过的会话跟着主对话走，只有明确关掉才用固定模型。
       const followModel = typeof own.followMainModel === 'boolean' ? own.followMainModel : value.followMainModel !== false
       // 默认关：多一次 team_task_get 有人就是不想要，所以打开才是例外。
@@ -1491,6 +1735,7 @@ window.__ModuleLoader__.load({
         item('preflight', 'panel.preflight', 'panel.preflightDesc', preflight, () => setOwn({ preflightCheck: !preflight }), canWrite),
         item('purge', 'panel.purge', 'panel.purgeDesc', purge, () => setOwn({ autoPurgeCompleted: !purge }), canWrite),
         item('resume', 'panel.resume', 'panel.resumeDesc', resume, () => setOwn({ resumeInterrupted: !resume }), canWrite),
+        item('deliver', 'panel.deliver', 'panel.deliverDesc', deliver, () => setOwn({ deliverGate: !deliver }), canWrite),
         item('followModel', 'panel.followModel', 'panel.followModelDesc', followModel, () => setOwn({ followMainModel: !followModel }), canWrite),
         item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setOwn({ subagentGoalMode: !goal }), canWrite),
         item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setOwn({ meaningfulSubject: !subject }), canWrite),
@@ -1559,7 +1804,7 @@ window.__ModuleLoader__.load({
         { className: 'td-row td-row__head', style: { gridTemplateColumns: template } },
         ...visible.map((column) => react.createElement('div', {
           key: column,
-          className: `td-cell${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+          className: `td-cell${column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
         }, t(`col.${column}`))),
       )
       const body = rows.map((row, index) => react.createElement(
@@ -1576,7 +1821,7 @@ window.__ModuleLoader__.load({
         },
         ...visible.map((column) => react.createElement('div', {
           key: column,
-          className: `td-cell${column === 'agent' ? ' td-cell--agent' : ''}${column === 'state' ? ' td-cell--state' : ''}${column === 'doing' ? ' td-cell--doing' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'index' || column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
+          className: `td-cell${column === 'agent' ? ' td-cell--agent' : ''}${column === 'state' ? ' td-cell--state' : ''}${column === 'doing' ? ' td-cell--doing' : ''}${column === 'model' ? ' td-cell--model' : ''}${column === 'spend' || column === 'duration' || column === 'cache' || column === 'turns' || column === 'steps' ? ' td-cell--num' : ''}`,
           title: column === 'state' ? t(row.cells[column]) : row.cells[column],
         }, column === 'index' ? String(index + 1) : column === 'state' ? t(row.cells[column]) : row.cells[column])),
       ))
@@ -1603,16 +1848,17 @@ window.__ModuleLoader__.load({
       const fractions = { id: 12, subject: 48, status: 14, owner: 14, blocked: 12 }
       const floors = { id: 62, subject: 96, status: 58, owner: 60, blocked: 62 }
       const gap = 12
-      const padding = 0
+      const padding = CHROME_X
       const content = Math.max(0, w - padding - gap * Math.max(0, columns.length - 1))
       const minTotal = columns.reduce((sum, key) => sum + floors[key], 0)
       const fracTotal = columns.reduce((sum, key) => sum + fractions[key], 0)
-      const template = columns.map((key) => {
-        const px = content <= minTotal
-          ? Math.max(0, Math.round((fractions[key] / fracTotal) * content))
-          : floors[key] + Math.round((fractions[key] / fracTotal) * (content - minTotal))
-        return `${px}px`
-      }).join(' ')
+      const widths = columns.map((key) => (content <= minTotal
+        ? Math.max(0, Math.round((fractions[key] / fracTotal) * content))
+        : floors[key] + Math.round((fractions[key] / fracTotal) * (content - minTotal))))
+      // 逐列取整会攒出 1px 残差，窄档正好顶出横向滚动条，让最后一列吃掉它
+      const used = widths.reduce((sum, px) => sum + px, 0)
+      widths[widths.length - 1] = Math.max(0, widths[widths.length - 1] + (content - used))
+      const template = widths.map((px) => `${px}px`).join(' ')
       const header = react.createElement(
         'div',
         { className: 'td-task', style: { gridTemplateColumns: template } },
@@ -1654,6 +1900,87 @@ window.__ModuleLoader__.load({
           }, task.blocked.length === 0 ? '—' : task.blocked.join(', '))
         }),
       ))
+      return react.createElement('div', null, header, ...body)
+    }
+
+    /**
+     * 用户要求清单的行。跟任务板同一个形状，但只有两列：状态、内容。
+     */
+    function RequirementRows (props) {
+      // plain=true 是约束与方向那一段：它们没有状态，只有「还成立」和「该删了」。
+      // 给它们留着状态列，面板上就会有一列永远写着「待办」，看着像活没干完。
+      // emptyKey 让每一段说自己的空话：用户清单空了是「还没记」，
+      // 主代理那份空了是「我自己还没梳理出什么」。同一句文案套两段，
+      // 读的人会以为两段是同一张表被拆开的。
+      const { t, items, width, plain, emptyKey, onMove } = props
+      if (items.length === 0) {
+        return react.createElement('div', { className: 'td-empty' }, t(emptyKey === undefined ? 'view.requirementsEmpty' : emptyKey))
+      }
+      const w = Number.isFinite(width) && width > 0 ? width : 720
+      const statusPx = Math.min(96, Math.max(64, Math.round(w * 0.14)))
+      // 顺序就是优先级（req-182），所以干活的两段每行末尾挂两个箭头。
+      // 「其他说明」那一段不给：约束和方向的先后不影响做事的次序，
+      // 给它们加箭头只会让第三段看着像待办。
+      const canMove = plain !== true && typeof onMove === 'function'
+      // 第三段（其他说明）只有一个满宽的文本列：身份已经由分组标题给过了，
+      // 每行再印一遍「约束」「方向」就是同一列词从头印到尾，纯占地方（req-185）。
+      const template = plain === true ? '1fr' : (canMove ? `${statusPx}px 1fr 40px` : `${statusPx}px 1fr`)
+      // 第三段没有表头就别画表头。之前是画一个空的 .td-task 再塞 null 进去，
+      // 表头那一格是没了，可它自己还占着一行的身高（min-height:34px），
+      // 读者看到的是一条说不清来历的空白带——删了列却没删这一行（req-188）。
+      const header = plain === true
+        ? null
+        : react.createElement(
+          'div',
+          { className: 'td-task', style: { gridTemplateColumns: template } },
+          react.createElement('div', { className: 'td-task__cell td-task__status', style: { opacity: '.62' } }, t('req.col.status')),
+          canMove ? react.createElement('div', { className: 'td-task__cell', style: { opacity: '.62' } }, t('req.col.order')) : null,
+        )
+      const body = items.map((item, index) => {
+        const kind = item.kind === 'direction' || item.kind === 'note' || item.kind === 'constraint' ? item.kind : 'need'
+        // 隔壁那一条按「看得见的邻居」算，不是按 items 里的下标。用户清单
+        // 只画 need，中间夹着的约束/方向在屏幕上不存在；后端要是按全量数组
+        // 的相邻位置换，用户点了箭头屏幕上一点变化都没有（req-193）。
+        const step = (direction, labelKey, neighbor, disabled) => react.createElement('button', {
+          key: direction,
+          type: 'button',
+          className: 'td-move',
+          title: t(labelKey),
+          disabled,
+          onClick: disabled ? undefined : () => onMove(item.id, direction, neighbor === undefined ? undefined : neighbor.id),
+        }, direction === 'up' ? '↑' : '↓')
+        return react.createElement(
+          'div',
+          {
+            key: item.id,
+            className: 'td-task',
+            'data-status': item.status,
+            'data-kind': kind,
+            title: plain === true ? t(`req.kind.${kind}`) : undefined,
+            style: { gridTemplateColumns: template },
+          },
+          plain === true
+            ? null
+            : react.createElement('div', {
+              className: 'td-task__cell td-task__status',
+              'data-open': item.status === 'done' ? 'false' : 'true',
+              'data-status': item.status,
+            }, t(`req.status.${item.status}`)),
+          react.createElement('div', {
+            className: 'td-task__cell td-task__subject td-task__subject--wrap',
+            title: `${item.id} ${item.text}`,
+          }, item.text),
+          canMove
+            ? react.createElement(
+              'div',
+              { className: 'td-task__cell td-move__box' },
+              // 首行不能再上、末行不能再下：按了没反应比按钮灰着更让人以为坏了。
+              step('up', 'req.moveUp', items[index - 1], index === 0),
+              step('down', 'req.moveDown', items[index + 1], index === items.length - 1),
+            )
+            : null,
+        )
+      })
       return react.createElement('div', null, header, ...body)
     }
 
@@ -1738,6 +2065,52 @@ window.__ModuleLoader__.load({
     /** Test seam: let the fixture harness supply projections without a live host. */
     function setProjectionSource (source) {
       projectionSource = typeof source === 'function' ? source : undefined
+    }
+
+    /**
+     * Per-session entry in the host's own session list.
+     *
+     * Separate from `projectionSource` on purpose: that one returns a session's
+     * PROJECTIONS (what a row should display, written when something happens),
+     * this one answers a live question (is anything executing in that session
+     * right now). They age differently, and only this one is authoritative about
+     * a run that has ended — which is the bug in req-189.
+     */
+    let runningSource
+    /** Test seam, same idea, for the per-session list entry. */
+    function setRunningSource (source) {
+      runningSource = typeof source === 'function' ? source : undefined
+    }
+    /** One session's list entry, or undefined when the list does not know it. */
+    function runningOf (sessionId) {
+      if (runningSource === undefined) return undefined
+      try {
+        const entry = runningSource(sessionId)
+        return entry === null || typeof entry !== 'object' ? undefined : entry
+      } catch {
+        return undefined
+      }
+    }
+    /**
+     * Whether the host's session list knows this session at all.
+     *
+     * Undefined — not false — when there is no list to ask. A missing answer must
+     * never evict rows: a host without the list would lose its whole table, and a
+     * row evicted by mistake is invisible with no way to tell why.
+     */
+    function projectSourceHas (sessionId) {
+      if (runningSource === undefined) return undefined
+      return runningOf(sessionId) !== undefined
+    }
+    /**
+     * The host's answer for "is this session running", or undefined when it does
+     * not publish one. Undefined is not false: a host without the flag has to
+     * fall back to the timing projection, and collapsing the two would either
+     * hide every running agent or keep every dead one alive.
+     */
+    function sessionRunning (sessionId) {
+      const entry = runningOf(sessionId)
+      return entry !== undefined && typeof entry.running === 'boolean' ? entry.running : undefined
     }
 
     /**
@@ -1834,6 +2207,13 @@ window.__ModuleLoader__.load({
         if (child.mode === 'external') continue
         const id = typeof child.id === 'string' ? child.id : ''
         if (id === '') continue
+        // A catalog row can outlive the session it points at: the list keeps the
+        // entry, the child's own session is gone (evicted, or never restored
+        // after a restart). Drawing it means showing an agent that cannot be
+        // running, in a conversation that no longer owns it — exactly the
+        // "别的对话的行" the user reported (req-189). Drop rows the list does not
+        // know about, but only when the list can answer at all.
+        if (runningSource !== undefined && projectSourceHas(id) === false) continue
         let childValues
         try {
           childValues = projectionSource(id)
@@ -1850,11 +2230,24 @@ window.__ModuleLoader__.load({
             ? child.label
             : id.slice(0, 8)
         const task = typeof child.label === 'string' && child.label !== '' ? child.label : name
-        // Whether it is still working. The catalog row does not carry this and
-        // the snapshot has no bare `running` key, so the honest signal is
-        // subagentTiming.active: an open turn exists only while the child is
-        // running, and a child that has settled keeps just `settledMs`.
-        const running = Boolean(timing !== undefined && typeof timing === 'object' && timing.active !== undefined)
+        // Whether it is still working.
+        //
+        // `subagentTiming.active !== undefined` alone is not enough, and the
+        // reason is the bug the user kept hitting (req-189): `active` is a
+        // snapshot written by the host, and after a crash or a restart the last
+        // written value is still sitting there. Reading it alone made a
+        // long-dead agent render as 运行中 forever — in whichever conversation
+        // happened to have that catalog row.
+        //
+        // The host's own list keeps a per-session `running` flag, and that is
+        // the one its own subagent views trust (dsh-better-sidebar reads
+        // `byId[id]?.running`). It is `false` the moment the run ends, so it is
+        // authoritative when present. `subagentTiming` stays as the fallback for
+        // a host that does not publish the flag.
+        const flagged = sessionRunning(id)
+        const running = flagged === undefined
+          ? Boolean(timing !== undefined && typeof timing === 'object' && timing.active !== undefined)
+          : flagged === true
         // What it is doing right now. A roster row records what this agent did
         // *last time*, and it stays there after the agent reports back — so a
         // settled agent carrying its final entry reads as if that job were still
@@ -1955,6 +2348,10 @@ window.__ModuleLoader__.load({
       const { t, remote } = props
       const [, bump] = react.useState(0)
       react.useEffect(() => subscribe(() => bump((count) => count + 1)), [])
+      // 第三段默认收起来。约束和方向永远不该删，条数只涨不跌，
+      // 全摊开就是一面墙，把上面两块真活挤到屏幕外（req-184）。
+      // 这是纯视图状态：存进配置的话，用户每换一个会话都得重新决定一次。
+      const [showAllNotes, setShowAllNotes] = react.useState(false)
 
       const sessionId = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : undefined
       const box = useContainerWidth()
@@ -1978,20 +2375,69 @@ window.__ModuleLoader__.load({
         void refresh(remote, sessionId)
       }, [sessionId])
 
+      // 任务板靠投影推送自己会动，需求清单不会——它是插件自己的只读通道。
+      // 只挂 sessionId 的话，模型写完清单、用户还停在团队 tab 上，看到的一直是旧数据，
+      // 得切走再切回来才更新。所以跟着模型在跑这件事重拉：有子代理在跑就快一点，
+      // 闲下来拉一次就够了。tab 一直挂着，这个 effect 不会因为切走而重跑。
+      const requirementBusy = readRows(sessionId, store.now).some((row) => row.running === true)
+      react.useEffect(() => {
+        void readRequirements(sessionId)
+        // 自己那份也拉。两本一起刷，不然面板上会一半新一半旧。
+        void readRequirements(sessionId, 'notes')
+        const timer = setInterval(() => {
+          void readRequirements(sessionId)
+          void readRequirements(sessionId, 'notes')
+        }, requirementBusy ? REQUIREMENTS_BUSY_MS : REQUIREMENTS_IDLE_MS)
+        return () => clearInterval(timer)
+      }, [sessionId, requirementBusy])
+
       const showDoneNow = store.value.showCompletedInPanel !== false
       const rows = readRows(sessionId, store.now)
       const tasks = readTasks(sessionId, showDoneNow)
       const ready = store.phase === 'ready'
       const value = store.value
-      const on = ready && dispatchOnOf(store.sessions, sessionId, value.defaultDispatchOn)
       const showDone = ready && value.showCompletedInPanel !== false
-      const redispatch = ready && value.redispatchNudge !== false
+      const showDoneRequirements = ready && value.showCompletedRequirements === true
+      // 关掉需求清单就整块不渲染。注入层已经按这个键早退了，面板这边之前没跟，
+      // 于是设置页写着「面板里这块也不显示」而实际上一直显示。
+      const requirementOn = ready && value.requirementTracking !== false
+      const requirementItems = requirementOn && store.requirementsFor === sessionId
+        ? (Array.isArray(store.requirements) ? store.requirements : [])
+          .filter((item) => showDoneRequirements || item.status !== 'done')
+        : []
+      // 自己那份跟着同一个开关走：关掉跟踪就两份都不显示，不然面板还在教它记 notes。
+      const noteItems = requirementOn && store.notesFor === sessionId
+        ? (Array.isArray(store.notes) ? store.notes : [])
+          .filter((item) => showDoneRequirements || item.status !== 'done')
+        : []
+      // 面板分三段（req-149）：用户提的活、主代理自己记的活、约束与方向。
+      // 第三段不分来源——用户提的和主代理推的并在一起，因为看的人只关心
+      // 「现在还有哪些前提成立」，不关心这句话当初谁说的。
+      // 而且它们没有「做完」这一档，混在待办里会让人以为还有活没干。
+      const isWork = (item) => item.kind !== 'direction' && item.kind !== 'note' && item.kind !== 'constraint'
+      const userWork = requirementItems.filter(isWork)
+      const ownWork = noteItems.filter(isWork)
+      const background = requirementItems.filter((item) => !isWork(item))
+        .concat(noteItems.filter((item) => !isWork(item)))
+      // 收起来之后每组还露几条。一条都不露的话，「其他说明」这块在默认视图里
+      // 等于不存在，用户根本不知道有约束挂在后面——露出最近的一条，
+      // 让这组有存在感又不占屏。
+      const COLLAPSED_PER_GROUP = 1
+      // 顺序固定：约束最贵（忘了就返工），方向次之，说明最轻。
+      // 按数据里出现的先后排的话，同一个面板每次刷新的分组顺序都可能不一样。
+      const backgroundGroups = ['constraint', 'direction', 'note']
+        .map((kind) => ({ kind, items: background.filter((item) => item.kind === kind) }))
+        .filter((group) => group.items.length > 0)
+      const showIdle = ready && value.showIdleSubagents === true
       const liveCount = rows.filter((row) => row.running === true).length
+      // 开关只筛传进表里的那一份。标题上的「共 N 个 / M 个在跑」读全量，
+      // 否则一开一关这个数就跟着变，看着像子代理凭空多出来。
+      const shownRows = showIdle ? rows : rows.filter((row) => row.running === true)
       const openTasks = tasks.filter((task) => task.status !== 'completed').length
       const picked = store.routeFor === undefined ? undefined : rows.find((row) => row.id === store.routeFor)
-      // The bar is the only place these live on this surface. Both are things a
-      // row cannot tell you by looking, so they belong next to the table rather
-      // than only in the settings page three clicks away.
+      // Each block's switch sits on that block's heading: it filters what the block
+      // lists, and a row cannot tell you by looking, so it belongs next to the table
+      // rather than only in the settings page three clicks away.
       const barToggle = (key, labelKey, state) => react.createElement(
         'button',
         {
@@ -2011,19 +2457,6 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'td-view__bar' },
           react.createElement('span', { className: 'td-view__title' }, t('view.title')),
-          barToggle('redispatchNudge', 'view.redispatch', redispatch),
-          react.createElement(
-            'button',
-            {
-              type: 'button',
-              className: 'td-tab__btn',
-              'data-on': on ? 'true' : 'false',
-              role: 'switch',
-              'aria-checked': on,
-              onClick: () => { if (ready) void write(remote, {}, { entry: { dispatchOn: !on } }) },
-            },
-            t(on ? 'view.dispatchOn' : 'view.dispatchOff'),
-          ),
           react.createElement(
             'button',
             {
@@ -2044,8 +2477,11 @@ window.__ModuleLoader__.load({
             note: liveCount === 0
               ? t('view.agentsIdle').replace('{n}', String(rows.length))
               : t('view.agentsCount').replace('{n}', String(rows.length)).replace('{live}', String(liveCount)),
+            action: barToggle('showIdleSubagents', 'view.showIdle', showIdle),
           }),
-          react.createElement(SubagentRows, { t, rows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
+          shownRows.length === 0 && rows.length > 0
+            ? react.createElement('div', { className: 'td-empty' }, t('view.agentsRunningEmpty'))
+            : react.createElement(SubagentRows, { t, rows: shownRows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
           react.createElement(Section, {
             t,
             nameKey: 'view.tasks',
@@ -2055,6 +2491,85 @@ window.__ModuleLoader__.load({
             action: barToggle('showCompletedInPanel', 'view.showDone', showDone),
           }),
           react.createElement(TaskRows, { t, tasks, width }),
+          requirementOn ? react.createElement(Section, {
+            t,
+            nameKey: 'view.requirements',
+            // 标题里的数字只数真需求。混着背景条目数的话，用户看到「3 条待办」
+            // 却只找到 1 件该做的事，会以为面板坏了。在办的那几条也是没做完的活，
+            // 得算进去，否则认领之后标题上的数字会掉下来，看着像做完了。
+            note: t('view.requirementsCount')
+              .replace('{n}', String(userWork.length))
+              .replace('{open}', String(userWork.filter((item) => item.status !== 'done').length)),
+            action: barToggle('showCompletedRequirements', 'view.showDoneRequirements', showDoneRequirements),
+          }) : null,
+          requirementOn && store.requirementError !== ''
+            ? react.createElement('div', { className: 'td-empty' }, `${t('req.error')}${store.requirementError}`)
+            : null,
+          requirementOn ? react.createElement(RequirementRows, { t, items: userWork, width, onMove: (id, direction, neighbor) => { void moveRequirement(sessionId, 'user', id, direction, neighbor) } }) : null,
+          // 自己那份单独一段，标题写明不是用户要求：两份表格长得一样，
+          // 不标清楚用户会以为模型把它的方案记成了自己的需求。
+          //
+          // 这一段在没有条目时也要在。它是「主代理自己记了什么」的唯一可见处；
+          // 空了就整段消失，用户看到的是它从没存在过，而不是「它现在一条都没有」。
+          // 一个只在有内容时才出现的区域，等于告诉用户这块不该有内容。
+          requirementOn ? react.createElement(Section, {
+            t,
+            nameKey: 'view.notes',
+            note: t('view.notesCount').replace('{n}', String(ownWork.length)),
+          }) : null,
+          requirementOn && store.notesError !== ''
+            ? react.createElement('div', { className: 'td-empty' }, `${t('req.notesError')}${store.notesError}`)
+            : null,
+          requirementOn
+            ? react.createElement(RequirementRows, { t, items: ownWork, width, emptyKey: 'view.notesEmpty', onMove: (id, direction, neighbor) => { void moveRequirement(sessionId, 'notes', id, direction, neighbor) } })
+            : null,
+          // 第三段：不分来源的前提类条目。它们没有状态，只有「还成立」和「该删了」，
+          // 所以这一段既不要状态列也不要条数小字——小字里写的「前提，不是活」
+          // 用户读了两遍才明白，标题本身说清楚就够了。
+          //
+          // 按身份分三组（约束 / 方向 / 说明）默认收起：这三类永远不会被「做完」
+          // 清掉，条数只涨不跌，全摊开会把上面两块真活顶到屏幕外（req-184）。
+          requirementOn && background.length > 0 ? react.createElement(Section, {
+            t,
+            nameKey: 'view.background',
+            action: react.createElement(
+              'button',
+              {
+                type: 'button',
+                className: 'td-tab__btn',
+                'data-on': showAllNotes ? 'true' : 'false',
+                onClick: () => setShowAllNotes(!showAllNotes),
+              },
+              showAllNotes
+                ? t('view.backgroundLess')
+                : t('view.backgroundMore').replace('{n}', String(background.length)),
+            ),
+          }) : null,
+          requirementOn && background.length > 0
+            ? backgroundGroups.map((group) => react.createElement(
+              'div',
+              { key: group.kind, className: 'td-group' },
+              react.createElement(
+                'div',
+                { className: 'td-group__head' },
+                t(`req.kind.${group.kind}`),
+                react.createElement('span', { className: 'td-group__count' }, ` ${group.items.length}`),
+              ),
+              react.createElement(RequirementRows, {
+                t,
+                items: showAllNotes ? group.items : group.items.slice(0, COLLAPSED_PER_GROUP),
+                width,
+                plain: true,
+              }),
+              !showAllNotes && group.items.length > COLLAPSED_PER_GROUP
+                ? react.createElement(
+                  'div',
+                  { className: 'td-group__more' },
+                  t('view.backgroundMoreInGroup').replace('{n}', String(group.items.length - COLLAPSED_PER_GROUP)),
+                )
+                : null,
+            ))
+            : null,
         ),
       )
     }
@@ -2277,6 +2792,12 @@ window.__ModuleLoader__.load({
           react.createElement(Field, { key: 'redispatchNudge', t, name: 'redispatchNudge' }, toggle('redispatchNudge', value.redispatchNudge)),
           react.createElement(Field, { key: 'resumeInterrupted', t, name: 'resumeInterrupted' },
             toggle('resumeInterrupted', value.resumeInterrupted)),
+          react.createElement(Field, { key: 'deliverGate', t, name: 'deliverGate' },
+            toggle('deliverGate', value.deliverGate)),
+          // 轮询闸门跟收尾闸门是一对：一个说「可以走」，一个说「走的时候别敲门」。
+          // 分开放会有人只关一个，然后纳闷为什么关掉了还在拦。
+          react.createElement(Field, { key: 'pollGuard', t, name: 'pollGuard' },
+            toggle('pollGuard', value.pollGuard)),
         ]),
         group('group.purge', [
           react.createElement(Field, { key: 'autoPurgeCompleted', t, name: 'autoPurgeCompleted' },
@@ -2285,11 +2806,23 @@ window.__ModuleLoader__.load({
             select('purgeTiming', value.purgeTiming, PURGE_TIMINGS, 'field.purgeTiming')),
           react.createElement(Field, { key: 'purgeNudgeLimit', t, name: 'purgeNudgeLimit' },
             number('purgeNudgeLimit', value.purgeNudgeLimit, 0)),
-          react.createElement(Field, { key: 'showCompletedInPanel', t, name: 'showCompletedInPanel' },
-            toggle('showCompletedInPanel', value.showCompletedInPanel)),
           react.createElement(Field, { key: 'purgeArchive', t, name: 'purgeArchive' },
             toggle('purgeArchive', value.purgeArchive)),
         ]),
+        group('group.requirements', [
+          react.createElement(Field, { key: 'requirementTracking', t, name: 'requirementTracking' },
+            toggle('requirementTracking', value.requirementTracking)),
+          react.createElement(Field, { key: 'requirementNudge', t, name: 'requirementNudge' },
+            toggle('requirementNudge', value.requirementNudge)),
+          react.createElement(Field, { key: 'requirementGate', t, name: 'requirementGate' },
+            toggle('requirementGate', value.requirementGate)),
+          react.createElement(Field, { key: 'autoPurgeRequirements', t, name: 'autoPurgeRequirements' },
+            toggle('autoPurgeRequirements', value.autoPurgeRequirements)),
+          react.createElement(Field, { key: 'requirementPurgeTiming', t, name: 'requirementPurgeTiming' },
+            select('requirementPurgeTiming', value.requirementPurgeTiming, REQUIREMENT_PURGE_TIMINGS, 'field.requirementPurgeTiming')),
+          react.createElement(Field, { key: 'requirementDir', t, name: 'requirementDir' },
+            text('requirementDir', value.requirementDir, undefined, true)),
+        ], 'group.requirements.desc'),
         group('group.files', [
           react.createElement(Field, { key: 'rosterPath', t, name: 'rosterPath' }, text('rosterPath', value.rosterPath, undefined, true)),
           react.createElement(Field, { key: 'metricsPath', t, name: 'metricsPath' }, text('metricsPath', value.metricsPath, undefined, true)),
@@ -2364,6 +2897,15 @@ window.__ModuleLoader__.load({
             typeof sessions.list?.getSnapshot === 'function'
               ? (sessionId) => sessions.list.getSnapshot()?.projectionsBySession?.[sessionId]?.values
               : undefined
+          // The live flag, read from the same snapshot but from `byId`. Do not
+          // fold this into projectionSource: that one is a display cache and is
+          // empty for a session whose projections have not loaded, while this
+          // one has to answer for every session the list knows about. Return the
+          // whole entry — "the list does not know it" and "the list says not
+          // running" are different answers and the caller needs both.
+          if (typeof sessions.list?.getSnapshot === 'function') {
+            runningSource = (sessionId) => sessions.list.getSnapshot()?.byId?.[sessionId]
+          }
           if (projectionSource === undefined && typeof sessions.projectionValues === 'function') {
             projectionSource = (sessionId) => sessions.projectionValues(sessionId)
           }
@@ -2377,6 +2919,7 @@ window.__ModuleLoader__.load({
           let unsubscribe
           const cleanup = () => {
             projectionSource = undefined
+            runningSource = undefined
             if (typeof unsubscribe === 'function') unsubscribe()
           }
           if (typeof scope.on === 'function') scope.on('dispose', cleanup)
@@ -2627,13 +3170,16 @@ window.__ModuleLoader__.load({
       store,
       emit,
       loadCatalog,
+      readRequirements,
       readRows,
       setProjectionSource,
+      setRunningSource,
       routeEditor,
       disposeAll,
       registry,
       DispatchChip,
       panelNode,
+      RequirementRows,
       SettingsSection,
       DispatchView,
       // 夹具要一份与真组件同一来源的字典。手抄副本每加一条文案就漂移一次，

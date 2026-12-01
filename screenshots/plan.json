@@ -18,5 +18,9 @@
   {
     "name": "view-tab-narrow",
     "width": 700
+  },
+  {
+    "name": "view-tab-error",
+    "width": 800
   }
 ]

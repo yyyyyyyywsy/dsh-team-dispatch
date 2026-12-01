@@ -28,6 +28,7 @@ import { join } from 'node:path'
 export const DEFAULT_ROSTER = join(homedir(), '.dsh', 'agent-roster.md')
 export const DEFAULT_METRICS = join(homedir(), '.dsh', 'team-dispatch-metrics.jsonl')
 export const DEFAULT_BACKUP = join(homedir(), '.dsh', 'agent-roster-backups')
+export const DEFAULT_REQUIREMENTS = join(homedir(), '.dsh', 'team-requirements')
 
 /** The two dispatch stances the tab's segmented control offers. */
 export const DISPATCH_MODES = Object.freeze(['A', 'B'])
@@ -61,6 +62,9 @@ export const REUSE_POLICIES = Object.freeze(['reuse', 'new'])
 /** Where the purge reminder fires relative to the completing turn. */
 export const PURGE_TIMINGS = Object.freeze(['next-turn', 'immediate', 'off'])
 
+/** 需求清单自动清理的时机。跟任务板那套分开，默认不清理。 */
+export const REQUIREMENT_PURGE_TIMINGS = Object.freeze(['off', 'next-turn', 'immediate'])
+
 export const DEFAULTS = Object.freeze({
   // Group 1 — dispatch policy.
   enabled: true,
@@ -84,15 +88,32 @@ export const DEFAULTS = Object.freeze({
   redispatchNudge: true,
   // 子代理中断后是救回来还是自己接。开=先 send_message 叫它继续；关=主对话接手。
   resumeInterrupted: true,
+  // 收尾闸门：需求清单还有 open 项，就不许这一轮结束。
+  // 子代理还在跑不算理由——结束这一轮就是等它的正确姿势（req-135）。
+  // 跟上面几个不同，它拦的不是工具调用而是 turn 的结束，所以单独一个开关。
+  deliverGate: true,
+  // 轮询闸门：子代理在跑的时候，不许再拿 wait_agent / list_agents 去看它完了没有。
+  // 这是真的烧钱：每查一次一整轮请求，每次超时再来一次，而答案本来就会自己送进来。
+  pollGuard: true,
   // Group 3 — files and ledger.
   rosterPath: DEFAULT_ROSTER,
   metricsPath: DEFAULT_METRICS,
   rosterBackupDir: DEFAULT_BACKUP,
+  // Group 5 — 用户要求清单。任务板记派出去的活，这里记用户从头到尾说过的话。
+  requirementTracking: true,
+  requirementGate: true,
+  requirementNudge: true,
+  autoPurgeRequirements: false,
+  requirementPurgeTiming: 'off',
+  showCompletedRequirements: false,
+  requirementDir: DEFAULT_REQUIREMENTS,
   // Group 4 — completed-task cleanup.
   autoPurgeCompleted: true,
   purgeTiming: 'next-turn',
   purgeNudgeLimit: 2,
   showCompletedInPanel: false,
+  // 子代理表默认只列在跑的，要翻全部就在那块标题上打开。
+  showIdleSubagents: false,
   purgeArchive: true,
   // 派发前先回读任务。默认关：打开之后每次派发前要多调一次 team_task_get，
   // 有人就是不想多这一步。关掉等于不检查，直接派。
@@ -126,14 +147,21 @@ export const FORM_FIELDS = Object.freeze([
   'litterNudges',
   'redispatchNudge',
   'resumeInterrupted',
+  'deliverGate',
+  'pollGuard',
   'rosterPath',
   'metricsPath',
   'rosterBackupDir',
   'autoPurgeCompleted',
   'purgeTiming',
   'purgeNudgeLimit',
-  'showCompletedInPanel',
   'purgeArchive',
+  'requirementTracking',
+  'requirementGate',
+  'requirementNudge',
+  'autoPurgeRequirements',
+  'requirementPurgeTiming',
+  'requirementDir',
 ])
 
 /**
@@ -262,9 +290,17 @@ export function configOverridesFor (raw, sessionId) {
   if (typeof own.dispatchOn === 'boolean') overrides.dispatchOn = own.dispatchOn
   if (DISPATCH_MODES.includes(own.dispatchMode)) overrides.dispatchMode = own.dispatchMode
   // 快捷面板把开关写进 sessions 这一列的 per-session 记录，这里不映射的话
-  // 面板上点了就跟没点一样——0.4.x 之前面板里几项设置「存得进读不出」正是
-  // 这个原因。加了新键就要在这里加一行，否则它永远只是设置页上的默认值。
+  // 面板上点了就跟没点一样（0.4.x 有 6 个键就是这么哑的，现在补齐了）。
+  // 新键先确认 resolveConfig 真消费再往这里加：映射只是把值送进去，读不读是另一回事。
   if (typeof own.preflightCheck === 'boolean') overrides.preflightCheck = own.preflightCheck
+  if (typeof own.requirementGate === 'boolean') overrides.requirementGate = own.requirementGate
+  if (REUSE_POLICIES.includes(own.reusePolicy)) overrides.reusePolicy = own.reusePolicy
+  if (typeof own.autoPurgeCompleted === 'boolean') overrides.autoPurgeCompleted = own.autoPurgeCompleted
+  if (typeof own.resumeInterrupted === 'boolean') overrides.resumeInterrupted = own.resumeInterrupted
+  if (typeof own.deliverGate === 'boolean') overrides.deliverGate = own.deliverGate
+  if (typeof own.followMainModel === 'boolean') overrides.followMainModel = own.followMainModel
+  if (typeof own.subagentGoalMode === 'boolean') overrides.subagentGoalMode = own.subagentGoalMode
+  if (typeof own.meaningfulSubject === 'boolean') overrides.meaningfulSubject = own.meaningfulSubject
   return Object.keys(overrides).length === 0 ? undefined : overrides
 }
 
@@ -272,6 +308,7 @@ const STRING_FIELDS = Object.freeze({
   rosterPath: DEFAULT_ROSTER,
   metricsPath: DEFAULT_METRICS,
   rosterBackupDir: DEFAULT_BACKUP,
+  requirementDir: DEFAULT_REQUIREMENTS,
   subagentModel: MODEL_FOLLOW,
   subagentReasoning: MODEL_FOLLOW,
 })
@@ -285,10 +322,18 @@ const BOOLEAN_FIELDS = Object.freeze({
   litterNudges: true,
   redispatchNudge: true,
   resumeInterrupted: true,
+  deliverGate: true,
+  pollGuard: true,
   preflightCheck: false,
   autoPurgeCompleted: true,
   showCompletedInPanel: false,
+  showIdleSubagents: false,
   purgeArchive: true,
+  requirementTracking: true,
+  requirementNudge: true,
+  autoPurgeRequirements: false,
+  showCompletedRequirements: false,
+  requirementGate: true,
 })
 
 /**
@@ -352,6 +397,9 @@ export function resolveConfig (raw, overrides) {
       ? Math.floor(merged.purgeNudgeLimit)
       : DEFAULTS.purgeNudgeLimit,
     purgeTiming: PURGE_TIMINGS.includes(merged.purgeTiming) ? merged.purgeTiming : DEFAULTS.purgeTiming,
+    requirementPurgeTiming: REQUIREMENT_PURGE_TIMINGS.includes(merged.requirementPurgeTiming)
+      ? merged.requirementPurgeTiming
+      : DEFAULTS.requirementPurgeTiming,
   }
   for (const [key, fallback] of Object.entries(STRING_FIELDS)) {
     resolved[key] = typeof merged[key] === 'string' && merged[key] !== '' ? merged[key] : fallback

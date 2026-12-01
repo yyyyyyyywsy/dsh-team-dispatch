@@ -35,6 +35,17 @@ function emptySnapshot () {
     // The user turn index this session is on, and the value `deniedInTurn` belongs to.
     turn: 0,
     deniedTurn: 0,
+    // 本会话写过需求清单没有。只是内存快路径，闸门的真判据是磁盘上的清单文件——
+    // snapshot 被淘汰或换进程之后这一格会回到 false，那时靠读文件恢复。
+    requirementSeeded: false,
+    // 用户插过话、还没把这次的新要求写进清单。只在内存里——插话是当轮的事实，
+    // 跨进程没有意义；防死锁靠 deniedInTurn 的上限。
+    requirementPending: false,
+    // 本会话最近一次写清单发生在哪个 turn。清单被清空之后，光看「写过没有」
+    // 已经分不清「这轮梳理过」和「上个月梳理过」——两本账都空了却还在派活，
+    // 说明模型心里有活没写下来（req-177）。记 turn 而不是时间戳：turn 只前进，
+    // 回放和窗口化都不会让它倒退。
+    requirementSeededTurn: -1,
     // A standing serial declaration: { reason, detail, scope } or null.
     soloAck: null,
     // Turn index of the last spawn, used by the "keep working" reminder.
@@ -49,6 +60,9 @@ function emptySnapshot () {
     redispatchNudgedTurn: -1,
     // Turn index of the last "keep busy" reminder.
     busyNudgedTurn: -1,
+    // Turn index of the last "cold start, go check the real subagents" notice.
+    // 一 turn 一条：DSH 崩完接着聊，这条要出现，但不该每步都念一遍。
+    coldNudgedTurn: -1,
     // Task ids that completed but are still on the board, waiting for the model
     // to delete them. A Set so the same id completing twice is one entry.
     pendingPurge: new Set(),
@@ -98,6 +112,10 @@ function emptySnapshot () {
     // 第一个 turn 咨询过之后整场都放行，等于又退回靠自觉。
     rosterMatchTurn: -1,
     rosterMatchedNames: [],
+    // 看过花名册、也知道有候选，却还是新开了一个。闸门为这种情况只拦一次：
+    // 拦第二次就等于禁止新开，而新开是正当的——模型说不清理由才是问题，
+    // 所以做法是逼它显式承认一次，不是永久禁止。
+    reuseForcedTurn: -1,
     // 派发前检查：开了 preflightCheck 时，同一 turn 里必须先把任务读回来
     // 核对过一次，否则 decideSpawn 不放行。
     preflightTurn: -1,
@@ -106,9 +124,25 @@ function emptySnapshot () {
     // 已经提醒过的中断子代理。key 是子会话 id，value 是那次的 stopReason。
     // 只做去重：同一个子代理反复报错，只喊第一次，剩下的交给主对话判断。
     resumeNotified: new Map(),
+    // 正在跑的子代理，key 是子会话 id，value 是它起跑时的显示名。
+    // `subagent/start` 记进来、`subagent/end` 划掉，交付闸门问的就是这张表。
+    // 用事件维护而不是每次问宿主：闸门在 turn 收尾那一刻同步执行，没机会
+    // await 一个 listDescendants，而宿主那个接口本来就是异步的。
+    runningChildren: new Map(),
+    // 本 turn 因为「清单没清空」被拦了几次。per-turn 计数，
+    // 跟工具闸门那个 deniedInTurn 分开：两件事各有各的上限，混用一个会让
+    // 一边的拦截吃掉另一边的额度。
+    deliverBlockedTurn: -1,
+    deliverBlockedInTurn: 0,
     // 排着的提醒。pre-step 之外发不出消息，所以 subagent/end 只能先排进来，
     // 下一步再带出去；取走即清空。
     resumePending: [],
+    // 面板上显示「还在跑」、但宿主已经把它划成 inactive 的子代理。
+    // key 是子会话 id，value 是最后一次核对时看到的 activity 值。
+    // 存下来是为了只说一次：核实是异步的，每个 step 都喊一遍就成噪音了。
+    // 它跟 runningChildren 不是一回事——那张表是本进程事件累出来的，
+    // 这张表是问宿主问出来的事实，两者不一致正是要提醒的那件事。
+    staleChildren: new Map(),
   }
 }
 
@@ -250,6 +284,30 @@ export function rosterMatchThisTurn (snap) {
 }
 
 /**
+ * 记下「本 turn 已经因为没复用被拦过一次」。
+ *
+ * 只拦一次是刻意的：新开子代理本来就允许，模型说不出理由才是问题。拦满一次
+ * 就放行，等于逼它把「为什么不派给它」写进回复里，而不是逼它永远不能新开。
+ *
+ * @param {object} snap - the session snapshot.
+ */
+export function noteReuseForced (snap) {
+  if (!snap) return
+  snap.reuseForcedTurn = snap.turn
+}
+
+/**
+ * 本 turn 是否已经为「有候选却新开」被拦过一次。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {boolean}
+ */
+export function reuseForcedThisTurn (snap) {
+  if (!snap || !Number.isFinite(snap.reuseForcedTurn)) return false
+  return snap.reuseForcedTurn >= 0 && snap.reuseForcedTurn === snap.turn
+}
+
+/**
  * 派发前检查最少要多少字的描述才算「写清了验收标准」。
  *
  * 二十字是个不高不低的地方：少到「改一下」这种糊话过不去，多到不逼人写小作文。
@@ -325,6 +383,201 @@ export function takeResumePending (snap) {
   const list = snap.resumePending
   snap.resumePending = []
   return list
+}
+
+/**
+ * 记下一个开始跑的子代理。
+ *
+ * 只存名字，不存 id 之外的东西：闸门要说的那句话是「谁还在跑」，名字就是
+ * 全部信息。`subagent/start` 那一刻 `agents.get(id)` 还能解析到它，取名字
+ * 成功率高过 run end 那一刻。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} childId - 子会话 id。
+ * @param {string} [label] - 显示名，取不到就留空。
+ */
+export function noteChildStart (snap, childId, label) {
+  if (!snap || typeof childId !== 'string' || childId === '') return
+  const running = snap.runningChildren instanceof Map ? snap.runningChildren : new Map()
+  running.set(childId, typeof label === 'string' && label !== '' ? label : childId.slice(0, 8))
+  snap.runningChildren = running
+}
+
+/**
+ * 划掉一个已经结束的子代理。
+ *
+ * 不判断它是不是还在跑：`subagent/end` 说结束了就是结束了，重复划掉是幂等的。
+ * 一个子代理被中途 interrupt 掉也会走这条路，所以这里不能挑剔 stopReason。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} childId - 子会话 id。
+ */
+export function noteChildEnd (snap, childId) {
+  if (!snap || typeof childId !== 'string' || childId === '') return
+  if (!(snap.runningChildren instanceof Map)) return
+  snap.runningChildren.delete(childId)
+}
+
+/**
+ * 把宿主报回来的活状态并进我们的表里（req-154）。
+ *
+ * 抽成纯函数是因为判定逻辑原来长在 index.js 的闭包里，碰不到宿主的测试只能
+ * 靠读代码猜它对不对。真正需要的只有两件事：拿一份「谁还活着」的名单，
+ * 和一张我们自己的表。
+ *
+ * 三条规矩：
+ * - 只认 `kind === 'child'`。`diagnostic` 是宿主自己的簿记，不是主代理在等的活，
+ *   把它们算进来会让一个没有欠账的会话永远收不了尾。
+ * - 名单里 `activity === 'running'` 才算活着；查不到同样算死了。这一条是用户报
+ *   的那个 bug 的正解：表比事实旧的时候，信名单不信表。
+ * - 活着的清掉僵死记号（它可能被 send_message 唤醒过），死的记账并从在跑表里划掉。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {Array<{id: string, kind: string, activity: string}>} rows - 宿主报的子孙名单。
+ * @param {(childId: string) => string} labelOf - 拿子代理名字，取不到时自己退回 id。
+ * @returns {{stale: string[], cleared: string[]}} 这次判死的与这次清掉的记号。
+ */
+export function applyChildActivity (snap, rows, labelOf) {
+  const stale = []
+  const cleared = []
+  if (!snap || !(snap.runningChildren instanceof Map) || snap.runningChildren.size === 0) {
+    return { stale, cleared }
+  }
+  if (!Array.isArray(rows)) return { stale, cleared }
+  const activityOf = new Map()
+  for (const row of rows) {
+    if (!row || row.kind !== 'child') continue
+    if (typeof row.id !== 'string' || row.id === '') continue
+    activityOf.set(row.id, typeof row.activity === 'string' ? row.activity : '')
+  }
+  for (const childId of [...snap.runningChildren.keys()]) {
+    if (activityOf.get(childId) === 'running') {
+      // forgetStaleChild 不返回有没有删掉，所以先看一眼再调。
+      if (snap.staleChildren instanceof Map && snap.staleChildren.has(childId)) {
+        forgetStaleChild(snap, childId)
+        cleared.push(childId)
+      }
+      continue
+    }
+    const label = typeof labelOf === 'function' ? labelOf(childId) : ''
+    noteStaleChild(snap, childId, label, activityOf.get(childId) ?? 'absent')
+    stale.push(childId)
+    noteChildEnd(snap, childId)
+  }
+  return { stale, cleared }
+}
+
+/**
+ * 还在跑的子代理名字。
+ *
+ * 交付闸门已经不用它了（req-135：子代理在跑可以空手收尾）。留着是因为
+ * `checkChildLiveness` 拿它当「我以为是活的那些是谁」的名单，去问宿主状态。
+ *
+ * 排序是为了让同一批的两次拦截说同一句话：Map 的插入序取决于事件到达顺序，
+ * 一次重放可能给出不同的次序，而闸门的文本要能被比对。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {string[]} 还在跑的名字，空的表示没有。
+ */
+export function runningChildren (snap) {
+  if (!snap || !(snap.runningChildren instanceof Map) || snap.runningChildren.size === 0) return []
+  return [...snap.runningChildren.values()].sort()
+}
+
+/**
+ * 记一个「面板说在跑、宿主说停了」的子代理。
+ *
+ * 判死活的依据只能是宿主给的活动状态，不是我们自己那张 runningChildren 表：
+ * 那张表靠事件累出来，子代理被外部掐掉、进程重启、事件丢失，它都还挂着。
+ * 同一个子代理只喊一次，喊过就记进来，之后不再重复。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} childId - 子会话 id。
+ * @param {string} label - 显示名，取不到就留空。
+ * @param {string} activity - 宿主报的活动状态。
+ * @returns {boolean} 这次是不是新记的（false 表示之前已经喊过）。
+ */
+export function noteStaleChild (snap, childId, label, activity) {
+  if (!snap || typeof childId !== 'string' || childId === '') return false
+  const seen = snap.staleChildren instanceof Map ? snap.staleChildren : new Map()
+  snap.staleChildren = seen
+  if (seen.has(childId)) return false
+  seen.set(childId, {
+    id: childId,
+    label: typeof label === 'string' ? label : '',
+    activity: typeof activity === 'string' ? activity : 'inactive',
+    notified: false,
+  })
+  return true
+}
+
+/**
+ * 取走还没播报过的僵死子代理。
+ *
+ * 只是把它们标成已播报，不删记录：下一个 step 还会再核对一遍，删了就会
+ * 把同一个死掉的队友重复播报十几次。真要它彻底消失，得等它从宿主列表里
+ * 消失（`subagent/end` 或名单里查不到），那时由 forgetStaleChild 收尾。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {{id: string, label: string, activity: string}[]}
+ */
+export function takeStaleChildren (snap) {
+  if (!snap || !(snap.staleChildren instanceof Map) || snap.staleChildren.size === 0) return []
+  const out = []
+  for (const entry of snap.staleChildren.values()) {
+    if (entry.notified) continue
+    entry.notified = true
+    out.push({ id: entry.id, label: entry.label, activity: entry.activity })
+  }
+  return out
+}
+
+/**
+ * 一个子代理重新活过来（或彻底离开名单），把它的僵死记录清掉。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} childId - 子会话 id。
+ */
+export function forgetStaleChild (snap, childId) {
+  if (!snap || !(snap.staleChildren instanceof Map) || typeof childId !== 'string') return
+  snap.staleChildren.delete(childId)
+}
+
+/**
+ * 本 turn 还能不能拦一次。
+ *
+ * 到上限就放行并记账——这是防死锁，不是许可。跟工具闸门同一个语义：
+ * `maxBlockedPerTurn: 0` 表示不设上限，不是「一次都不拦」。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {number} cap - 每轮上限，0 或不合法表示不设上限。
+ * @returns {{allowed: boolean, spent: number}}
+ */
+export function deliverBudget (snap, cap) {
+  if (!snap) return { allowed: false, spent: 0 }
+  // 换 turn 就清零。写在这里而不是 enterTurn 里，是因为 enterTurn 只管工具闸门
+  // 那套计数；把交付闸门的也塞进去，两套上限就绑在一起了。
+  if (snap.deliverBlockedTurn !== snap.turn) {
+    snap.deliverBlockedTurn = snap.turn
+    snap.deliverBlockedInTurn = 0
+  }
+  const spent = Number.isFinite(snap.deliverBlockedInTurn) ? snap.deliverBlockedInTurn : 0
+  const ceiling = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 0
+  return { allowed: ceiling === 0 || spent < ceiling, spent }
+}
+
+/**
+ * 记一次交付拦截。
+ *
+ * @param {object} snap - the session snapshot.
+ */
+export function noteDeliverBlocked (snap) {
+  if (!snap) return
+  if (snap.deliverBlockedTurn !== snap.turn) {
+    snap.deliverBlockedTurn = snap.turn
+    snap.deliverBlockedInTurn = 0
+  }
+  snap.deliverBlockedInTurn = (Number.isFinite(snap.deliverBlockedInTurn) ? snap.deliverBlockedInTurn : 0) + 1
 }
 
 /**
@@ -404,6 +657,16 @@ function unwrapTaskDetail (value) {
  * @param {object|null} detail - the task read back by `team_task_get`.
  * @returns {string[]} 问题描述，空数组表示四项全过。
  */
+// 宿主 team_task_get 吐出来的是驼峰（writeScopes / blockedBy），而工具入参是
+// 菱形（write_scopes / blocked_by）。只认一种就永远读不到，闸门会一直拦——这条
+// 曾经把「派发前先检查」拦死所有 spawn。两个名字都认。
+function pickList (detail, snake, camel) {
+  if (!detail || typeof detail !== 'object') return []
+  if (Array.isArray(detail[snake])) return detail[snake]
+  if (Array.isArray(detail[camel])) return detail[camel]
+  return []
+}
+
 export function preflightProblems (detail) {
   if (!detail) return ['team_task_get 没读回任务，可能 id 不对或者这条任务已经不在板上。']
   const problems = []
@@ -411,7 +674,7 @@ export function preflightProblems (detail) {
   if (status === 'completed' || status === 'deleted') {
     problems.push(`这条任务已经是 ${status}，别再派出去——换一条，或者先把它 reopen。`)
   }
-  const scopes = Array.isArray(detail.write_scopes) ? detail.write_scopes : []
+  const scopes = pickList(detail, 'write_scopes', 'writeScopes')
   if (scopes.length === 0) {
     problems.push('write_scopes 是空的。写清楚这次要动哪些文件或目录，不然两个人同时改同一个文件没人发现。')
   }
@@ -419,7 +682,7 @@ export function preflightProblems (detail) {
   if (description.length < PREFLIGHT_MIN_DESC) {
     problems.push(`description 只有 ${description.length} 个字，验收标准写不清。补到 ${PREFLIGHT_MIN_DESC} 字以上：做完什么样算完、拿什么验。`)
   }
-  const blockedBy = Array.isArray(detail.blocked_by) ? detail.blocked_by : []
+  const blockedBy = pickList(detail, 'blocked_by', 'blockedBy')
   if (blockedBy.length > 0) {
     problems.push(`还被 ${blockedBy.join('、')} 挡着。上游没做完就派出去，回来的东西没法验收——先做上游，或者把这条的阻塞关系改掉。`)
   }
@@ -496,7 +759,41 @@ export function noteTask (snap, task) {
     ? task.subject
     : previous && typeof previous.subject === 'string' ? previous.subject : undefined
   if (subject !== undefined) next.subject = subject
+  // 派给谁了。这是「这条活已经派出去了」唯一的持久证据：任务板上的 in_progress
+  // 只说明有人接了，不说明那个人还活着。宿主给的名字两种写法都见过
+  // （工具入参是 owner 语义的 name，事件里是 ownerName），一起认。
+  const owner = typeof task.ownerName === 'string' && task.ownerName !== ''
+    ? task.ownerName
+    : typeof task.owner === 'string' && task.owner !== ''
+      ? task.owner
+      : previous && typeof previous.owner === 'string' ? previous.owner : undefined
+  if (owner !== undefined) next.owner = owner
   snap.tasks.set(id, next)
+}
+
+/**
+ * 已经派给子代理、还没关掉的任务。
+ *
+ * 任务板上写着 in_progress 只代表「有人接过」，不代表那个人还在跑——DSH 崩一次，
+ * 子代理全没了，任务板照旧显示进行中。所以要判死活只能看子代理，这张名单是
+ * 「该去核实谁」的输入，不是答案本身。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {Array<{id: string, subject?: string, owner: string}>}
+ */
+export function dispatchedTasks (snap) {
+  const tasks = snap && snap.tasks instanceof Map ? snap.tasks : new Map()
+  const claimed = snap && snap.claimed instanceof Set ? snap.claimed : new Set()
+  const out = []
+  for (const [id, task] of tasks) {
+    if (task.status === 'completed' || task.status === 'deleted') continue
+    const owner = typeof task.owner === 'string' && task.owner !== ''
+      ? task.owner
+      : claimed.has(id) ? '（记不清名字了）' : ''
+    if (owner === '') continue
+    out.push({ id, subject: task.subject, owner })
+  }
+  return out
 }
 
 /**

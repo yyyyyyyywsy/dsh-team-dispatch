@@ -1,5 +1,6 @@
 /**
- * The two tools this plugin adds: the serial escape valve and the roster.
+ * The tools this plugin adds: the serial escape valve, the roster, and the
+ * requirement list the user asked for.
  *
  * Both are plain objects in the shape `tools.register` accepts — the same shape
  * dsh-fast-mode's `shell_parallel` uses, so no `@deepseek-ai/dsh-tools` import is
@@ -10,10 +11,12 @@
 
 import { CODE, SERIAL_REASONS, SERIAL_REASON_CODES } from './protocol.js'
 import { decideSerialAck } from './guard.js'
-import { noteRosterMatch, taskStats } from './state.js'
+import { noteRosterMatch, sessionKey as resolveSessionKey, taskStats } from './state.js'
+import { addRequirement, appendToRequirement, deleteRequirement, findSimilar, parseBook, parseEntryLine, requirementStats, REQ_KINDS, REQ_SCOPES, setRequirementStatus, syncRequirements, visibleRequirements } from './requirements.js'
 
 const SERIAL_ACK = 'team_serial_ack'
 const ROSTER = 'team_roster'
+const REQUIREMENT = 'team_requirement'
 
 const jsonOutput = {
   schema: { type: 'object', additionalProperties: true },
@@ -29,9 +32,11 @@ const jsonOutput = {
  * @param {Function} options.ledger - ledger writer.
  * @param {Function} options.cfgFor - (sessionId) => resolved config.
  * @param {Function} options.sessionKey - (agent) => session key.
+ * @param {object} [options.requirements] - 用户要求清单服务，{ read, write }，由调用方注入。
+ * @param {object} [options.notes] - 模型自己梳理的清单服务，同一套 { read, write }，另一份文件。
  * @returns {object[]} registry-ready tool definitions.
  */
-export function buildTools ({ roster, store, ledger, cfgFor, sessionKey }) {
+export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolveSessionKey, requirements, notes }) {
   const serialAck = {
     name: SERIAL_ACK,
     description: [
@@ -184,7 +189,168 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey }) {
     },
   }
 
-  return [serialAck, rosterTool]
+  const requirementTool = {
+    name: REQUIREMENT,
+    description: [
+      'Record what the user asked for across this conversation. This list is separate from the task board:',
+      'the board holds work already dispatched, this holds what the user said, so a request made an hour ago',
+      'is still visible. Open items get injected into the protocol every turn.',
+      'add: append one requirement. sync: replace the whole list (a leading "[x] " marks an item done, "[~] " marks it in progress).',
+      'list: read it back. done / start / reopen / delete: change one item by id. start marks it in progress so a claimed item',
+      'does not look untouched — and still is not claimed finished.',
+      'kind sorts the list: need (default) is work that must be done; direction / note / constraint are things the user said',
+      'that are not work — they are kept and shown, but they never block delivery. Only open needs count as owed work.',
+      'A constraint or a direction has no finished state: it holds until it is obsolete or wrong, and then you delete it.',
+      'skip: when a message really does not belong in the list, pass items with a leading "[skip] " (sync) or scope="skip" (add).',
+      'A skipped row is counted as reviewed but never injected and never shown in the panel; it only unlocks the gate.',
+      'Two lists, same shape: list="user" (default) holds what the user said; list="notes" holds what you worked out yourself',
+      '(a plan, a direction you inferred, a constraint from the environment). Never put your own plan on the user list —',
+      'that turns your decision into a requirement nobody made. A note that only restates a user row is a duplicate: drop it.',
+      'Adding something close to an existing row merges it into that row instead of opening a second one.',
+      'What goes where — get this wrong and the wrong list is what gets read every turn:',
+      'THE USER LIST (default) holds what the user actually asked for, in their words. If you can point at the sentence',
+      'they said and read it back, it goes here. Your own plan, your inferred steps, your todo about "adding an icon" —',
+      'those are never a user requirement. Putting one there makes a decision of yours look like an instruction nobody gave.',
+      'THE NOTES LIST ("notes") holds what you worked out yourself: the plan, the direction you inferred, a constraint you',
+      'found in the environment. Kind note / direction / constraint all live here.',
+      'kind is a separate question from which list: need = work someone must do (only needs count as owed work);',
+      'constraint / direction / note = a fact that is not work, kept because forgetting it causes rework. A user sentence',
+      'can absolutely be a constraint ("只能离线跑") — it stays on the user list with kind constraint. Being said by the user',
+      'decides the LIST; being work or not decides the KIND. Do not demote a user requirement to "notes" just because',
+      'you also wrote a plan for it.',
+      'A misfiled row is fixed by adding the same text again with the right kind: it reclassifies in place instead of',
+      'opening a second row.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['add', 'sync', 'list', 'done', 'start', 'reopen', 'delete'],
+          description: 'What to do with the requirement list. start marks one item in_progress before you work on it; done marks it finished. Neither applies to a constraint or a direction: they are never finished, only obsolete — delete those instead.',
+        },
+        text: {
+          type: 'string',
+          description: 'For add: the requirement, in the words the user used.',
+        },
+        kind: {
+          type: 'string',
+          enum: REQ_KINDS,
+          description: 'need = work someone must do (only needs count as owed work). direction / note / constraint = a fact that is not work; recorded and shown, never blocks delivery. Kind is not the same question as which list: a user sentence can be a constraint. Saying it again with a different kind reclassifies the row in place.',
+        },
+        items: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'For sync: one requirement per line. A leading "[x] " marks it done, "[~] " marks it in progress. A leading "[约束]" / "[方向]" / "[说明]" / "[需求]" (or the English words) sets the kind. Both can be combined in any order. A leading "[跳过]" / "[skip] " means the message was reviewed and deliberately not recorded: it unlocks the requirement gate without adding a visible row.',
+        },
+        scope: {
+          type: 'string',
+          enum: REQ_SCOPES,
+          description: 'For add: clean (default) records a visible row. skip records only that the message was reviewed and deliberately left out — it unlocks the requirement gate and stays out of the injected list and the panel.',
+        },
+        list: {
+          type: 'string',
+          enum: ['user', 'notes'],
+          description: 'Which list this call reads or writes. user (default) is what the user said, in their own words. notes is what you worked out yourself — a plan, a direction, a constraint you inferred. Keep the two apart: a note is never evidence that the user asked for something, and a note that restates a user requirement is a duplicate, not a record.',
+        },
+        id: {
+          type: 'string',
+          description: 'For done / start / reopen / delete: the item id, such as req-3.',
+        },
+      },
+      required: ['action'],
+    },
+    output: jsonOutput,
+    isConcurrencySafe: () => true,
+    async execute (args, exec) {
+      const key = sessionKey(exec && exec.agent)
+      if (requirements == null) {
+        return { ok: false, error: 'unavailable', reason: '需求清单服务没注入，这一项没开。' }
+      }
+      const action = args && typeof args.action === 'string' ? args.action : 'list'
+      // 往哪本账上写：默认是用户说的那份，scope='notes' 是模型自己梳理的那份。
+      // 两本账格式、状态、工具全一样，差别只在「谁说的」，所以不另开工具。
+      const onNotes = args && args.list === 'notes'
+      const target = onNotes ? notes : requirements
+      if (target == null) {
+        return { ok: false, error: 'unavailable', reason: '这份清单的服务没注入，这一项没开。' }
+      }
+      const book = parseBook(await target.read(key))
+      // 每次改完都写回，再按新书算统计——统计在工具层算，调用方不用自己数。
+      const reply = async (next, extra) => {
+        await target.write(key, next)
+        return { ok: true, ...extra, stats: requirementStats(next), items: visibleRequirements(next) }
+      }
+      const missing = (id) => ({ ok: false, error: 'not-found', reason: `清单里没有 ${id} 这一条。` })
+
+      if (action === 'add') {
+        // scope=skip 走跳过：只留「判过」的痕迹，不记账面条目。
+        if (args.scope === 'skip') {
+          const result = syncRequirements(book, [{ text: typeof args.text === 'string' ? args.text : '', scope: 'skip' }])
+          if (result.book.items.length === book.items.length) {
+            return { ok: false, error: 'text-required', reason: '跳过也要写清楚跳的是什么，空文本没法记。' }
+          }
+          return reply(result.book, { skipped: true })
+        }
+        const text = typeof args.text === 'string' ? args.text : ''
+        // 差不多的一条已经在册上，就补在原条目后面，不新开一条。
+        // 用户提过的地方补细节最常见：另起一条会让同件事在清单上裂成两半。
+        const similar = findSimilar(book, text)
+        if (similar !== null && similar.item.text !== text.trim()) {
+          const merged = appendToRequirement(book, similar.item.id, text)
+          if (!merged.error) {
+            return reply(merged.book, { item: merged.item, mergedInto: similar.item.id })
+          }
+        }
+        const result = addRequirement(book, text, onNotes ? 'agent' : 'user', args.kind, onNotes ? 'note' : undefined)
+        if (result.error) return { ok: false, error: result.error, reason: '需求文本是空的，没什么可记。' }
+        // 同文本还 open 的时候 addRequirement 把原来那条原样还回来，不会重复加
+        return reply(result.book, { item: result.item })
+      }
+
+      if (action === 'sync') {
+        const list = (Array.isArray(args.items) ? args.items : []).map((line) => {
+          const entry = parseEntryLine(typeof line === 'string' ? line : String(line ?? ''))
+          return { text: entry.text, status: entry.status, kind: entry.kind, scope: entry.scope }
+        })
+        const result = syncRequirements(book, list)
+        return reply(result.book ?? result, {})
+      }
+
+      if (action === 'done' || action === 'start' || action === 'reopen') {
+        // 约束和方向没有「做完」这一档（req-149）。一句「只能离线」不会因为
+        // 代码写完了就不成立，标成 done 只会让下一轮真需要它的时候找不到。
+        // 它们的出口只有 delete：「过时了 / 当初就写错了」。
+        const targetItem = (book.items || []).find((it) => it.id === args.id)
+        if (targetItem != null && action !== 'reopen'
+          && (targetItem.kind === 'constraint' || targetItem.kind === 'direction')) {
+          const label = targetItem.kind === 'constraint' ? '约束' : '方向'
+          return {
+            ok: false,
+            error: 'not-a-task',
+            reason: `${args.id} 是${label}，不是活：它没有「做完」这一档。成立就留着，过时或写错了才用 action=delete 删掉。`,
+          }
+        }
+        // start 是「接了，还没交」。三态的意义就在于别把在办的说成做完，
+        // 也别让一条活挂在那儿谁都看不出有没有人跟。
+        const next = action === 'done' ? 'done' : (action === 'start' ? 'in_progress' : 'open')
+        const result = setRequirementStatus(book, args.id, next)
+        if (result.error) return missing(args.id)
+        return reply(result.book, {})
+      }
+
+      if (action === 'delete') {
+        const result = deleteRequirement(book, args.id)
+        if (result.error) return missing(args.id)
+        return reply(result.book, {})
+      }
+
+      return { ok: true, notes: onNotes, stats: requirementStats(book), items: visibleRequirements(book) }
+    },
+  }
+
+  return [serialAck, rosterTool, requirementTool]
 }
 
-export const TOOL_NAMES = Object.freeze({ SERIAL_ACK, ROSTER })
+export const TOOL_NAMES = Object.freeze({ SERIAL_ACK, ROSTER, REQUIREMENT })

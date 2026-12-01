@@ -1,0 +1,168 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+:root{
+  --dsh-bg:#1b1b1d; --dsh-surface:#242427; --dsh-text:#e8e8ea; --dsh-border:rgba(255,255,255,.16);
+  --dsh-hover-bg:rgba(255,255,255,.09); --dsh-accent:#4f8cff; --dsh-menu-bg:#2a2a2e;
+  --dsh-font:-apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+}
+html,body{margin:0;background:var(--dsh-bg);color:var(--dsh-text);font-family:var(--dsh-font);}
+body{padding:20px;}
+.stage{background:var(--dsh-surface);border:1px solid var(--dsh-border);border-radius:10px;padding:16px;}
+h3{font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;opacity:.55;margin:0 0 10px;}
+.row{display:flex;gap:28px;align-items:center;flex-wrap:wrap;}
+.tile{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;opacity:.8;}
+
+.td-chip{display:inline-flex;align-items:center;position:relative}
+.td-icon{opacity:.78;transition:opacity .12s ease,color .12s ease;color:currentColor}
+.td-icon[data-state='on']{opacity:1;color:var(--dsh-accent,currentColor)}
+.td-icon[data-state='disabled']{opacity:.4}
+.td-chip__button{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
+.td-chip__button:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+/* Hover changes the background only. An earlier rule also forced opacity 1 here,
+   which meant the one moment you look at the icon to decide whether to click it
+   was the moment it stopped telling you the answer. */
+.td-chip__button[data-disabled='true']{cursor:not-allowed}
+.td-chip__button[data-disabled='true']:hover{background:transparent}
+.td-chip__button[data-disabled='true'] .td-icon{opacity:.4}
+.td-panel{position:absolute;right:0;bottom:calc(100% + 8px);z-index:60;width:320px;max-height:min(70vh,540px);overflow-y:auto;overscroll-behavior:contain;padding:8px;border-radius:10px;background:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e));border:1px solid var(--dsh-border,rgba(127,127,127,.25));box-shadow:0 10px 30px rgba(0,0,0,.28);display:flex;flex-direction:column;gap:2px}
+.td-panel__row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;text-align:left;cursor:pointer}
+.td-panel__row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-panel__row[disabled]{cursor:not-allowed;opacity:.55}
+.td-panel__row[disabled]:hover{background:transparent}
+.td-panel__label{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.td-panel__sub{font-size:11px;opacity:.6;white-space:normal;line-height:1.35}
+.td-panel__value{flex:none;font-size:12px;opacity:.85}
+.td-panel__group{display:flex;flex-direction:column;gap:2px;padding:2px 0}
+.td-panel__group+.td-panel__group{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));margin-top:4px;padding-top:6px}
+.td-panel__grouphead{display:flex;flex-direction:column;gap:1px;padding:4px 8px 4px;opacity:.62}
+.td-panel__grouplabel{font-size:11px;letter-spacing:.03em}
+.td-panel__mark{flex:none;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;font-size:10px;line-height:1}
+.td-panel__mark--checkbox{border-radius:4px;border:1px solid currentColor}
+.td-panel__mark--checkbox[data-on='true']{background:currentColor}
+.td-panel__mark--checkbox[data-on='true'] span{color:var(--dsh-menu-bg,var(--dsh-surface,#1c1c1e))}
+/* One row per one-of-N question: label and explanation on the left, a native
+   select on the right. It replaced two radio rows per question, which cost three
+   lines each and still made you read both options to see which was in force. */
+.td-panel__pick{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:7px}
+.td-panel__pick:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-panel__pickhead{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.td-panel__picklabel{font-size:13px}
+.td-panel__select{flex:none;max-width:168px;padding:4px 6px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px;color-scheme:dark light}
+.td-panel__select option{background:var(--dsh-bg,#1b1b1f);color:var(--dsh-fg,#e6e6e6)}
+.td-panel__select:disabled{opacity:.55;cursor:not-allowed}
+.td-panel__error{margin:2px 8px 4px;font-size:11px;line-height:1.4;padding:6px 8px;border-radius:6px;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+.td-panel__footer{margin-top:4px;border-top:1px solid var(--dsh-border,rgba(127,127,127,.22));padding-top:6px}
+.td-panel__row--footer{font-size:12px;opacity:.9}
+/* 撑满宿主给的那一格。宿主把 view 塞在一条横向 flex 里，默认 align-items:stretch
+   只在交叉轴上生效，主轴方向不给宽，块级元素就按内容收缩——台账左边有字、右边
+   一大片空白就是这么来的（req-179）。width:100% 把主轴也钉死，max-width:none 挡住
+   宿主可能加的上限，box-sizing 让 padding 不再从宽度里倒扣。 */
+.td-view{display:flex;flex-direction:column;width:100%;max-width:none;box-sizing:border-box;height:100%;min-height:0;font-size:12px;padding:0 4px}
+.td-view__bar{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-view__title{font-size:13px;font-weight:600;margin-right:auto}
+.td-view__body{flex:1;min-height:0;overflow:auto;padding:0 12px 16px}
+.td-tab{display:flex;flex-direction:column;height:100%;min-height:0;font-size:12px}
+.td-tab__bar{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__title{font-size:12px;font-weight:600;margin-right:auto}
+.td-tab__btn{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:6px;background:transparent;color:inherit;font-size:11px;cursor:pointer}
+.td-tab__btn:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}
+.td-tab__btn[data-on='true']{border-color:var(--dsh-accent,currentColor);color:var(--dsh-accent,currentColor)}
+.td-tab__modes{display:flex;gap:0;padding:8px 12px;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.18));flex:none}
+.td-tab__mode{flex:1;padding:5px 10px;border:1px solid var(--dsh-border,rgba(127,127,127,.28));background:transparent;color:inherit;font-size:11px;cursor:pointer}
+/* Overlap the shared edge instead of deleting it. Removing the last segment's
+   left border makes the selected state lose that edge entirely, because the
+   highlight paints the border it has — so the box looked open on the left
+   whenever B was chosen. */
+.td-tab__mode:first-child{border-radius:6px 0 0 6px}
+.td-tab__mode:last-child{border-radius:0 6px 6px 0;margin-left:-1px}
+.td-tab__mode[data-on='true']{background:rgba(127,127,127,.2);color:var(--dsh-accent,inherit);border-color:var(--dsh-accent,currentColor);font-weight:600;position:relative;z-index:1}
+.td-tab__body{flex:1;min-height:0;overflow:auto;padding:0 12px 12px}
+.td-row{display:grid;align-items:center;gap:16px;height:44px;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12));cursor:pointer}
+.td-row[data-done='true']{opacity:.5}
+.td-row:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.09))}
+.td-row__head{height:26px;cursor:default;font-size:11px;opacity:.62;letter-spacing:.02em}
+.td-row__head:hover{background:transparent}
+.td-cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px}
+.td-cell--agent{font-size:13px;font-weight:600}
+.td-cell--state{font-size:12px;opacity:.86}
+.td-cell--doing{font-size:13px}
+.td-cell--model{opacity:.82}
+.td-cell--num{font-variant-numeric:tabular-nums;text-align:right}
+.td-row__head .td-cell--num{text-align:right}
+.td-empty{padding:16px 2px;font-size:12px;line-height:1.5;opacity:.7;overflow-wrap:anywhere}
+/* Two blocks, one surface: the agents above, the task board below. The heading
+   carries the counts because "how many subagents are there" was a question the
+   table could not answer without counting rows. */
+.td-sec{display:flex;align-items:baseline;gap:8px;padding:12px 0 4px;flex:none}
+.td-sec:first-child{padding-top:2px}
+.td-sec__name{font-size:12px;font-weight:600;opacity:.9}
+.td-sec__note{font-size:11px;opacity:.55;font-variant-numeric:tabular-nums}
+/* The block's own control sits at the far right of its heading, so it reads as
+   belonging to the rows underneath it and not to the block above. */
+.td-sec>.td-tab__btn{margin-left:auto;align-self:center}
+.td-task{display:grid;align-items:center;gap:12px;min-height:34px;padding:5px 0;box-sizing:border-box;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-task[data-status='completed']{opacity:.5}
+.td-task[data-status='deleted']{opacity:.35;text-decoration:line-through}
+.td-task[data-status='done']{opacity:.5}
+.td-task__cell{min-width:0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:17px}
+.td-task__subject{font-size:12.5px}
+.td-task__owner{opacity:.82}
+.td-task__status{font-size:11px;opacity:.72}
+.td-task__status[data-open='true']{opacity:.95}
+/* 在办用强调色，但只染文字不铺底：一列铺底的色块会把整张表撕成格子。 */
+.td-task__status[data-status='in_progress']{color:var(--dsh-accent,inherit);opacity:1;font-weight:500}
+.td-task[data-kind='direction'] .td-task__subject,.td-task[data-kind='note'] .td-task__subject,.td-task[data-kind='constraint'] .td-task__subject{opacity:.72}
+/* 需求正文是整句话，不是标签：nowrap 截断在窄容器里会一路顶到边界外，
+   换行到两行既读得完，也保证行宽永远不超过容器。 */
+.td-task__subject--wrap{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:16px;padding:2px 0}
+.td-move__box{display:flex;align-items:center;justify-content:flex-end;gap:2px}.td-move{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;padding:0;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:4px;background:transparent;color:inherit;font-size:11px;line-height:1;cursor:pointer}.td-move:hover{background:var(--dsh-hover-bg,rgba(127,127,127,.14))}.td-move[disabled]{opacity:.25;cursor:default}.td-move[disabled]:hover{background:transparent}
+.td-group{margin:2px 0 6px}
+.td-group__head{padding:2px 0;font-size:11px;opacity:.62}
+.td-group__count{opacity:.8}
+.td-group__more{padding:1px 0 3px;font-size:11px;opacity:.5}
+.td-route{display:flex;flex-direction:column;gap:8px;padding:10px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-route__hint{font-size:11px;opacity:.62;line-height:1.45}
+.td-route__row{display:flex;align-items:center;gap:8px}
+.td-route__row label{font-size:11px;opacity:.7;width:78px;flex:none}
+.td-route__row input,.td-route__row select{flex:1;min-width:0;padding:4px 7px;font-size:11px;background:transparent;color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form{display:flex;flex-direction:column;gap:18px;padding:2px 0 24px}
+.td-form__group{display:flex;flex-direction:column;gap:2px}
+.td-form__legend{font-size:12px;font-weight:600;padding:0 0 6px;opacity:.9}
+.td-form__legenddesc{font-size:11px;line-height:1.45;opacity:.62;padding:0 0 8px}
+/* Quiet, one line, above everything else: it is a nudge, not a setting. */
+.td-form__promo{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.62;padding:0 0 12px}
+.td-form__promo a{color:inherit;text-decoration:none}
+.td-form__promo a:hover{opacity:1;text-decoration:underline}
+.td-form__promo span{opacity:.5}
+.td-form__field{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--dsh-border,rgba(127,127,127,.12))}
+.td-form__meta{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:3px}
+.td-form__label{font-size:13px}
+.td-form__desc{font-size:11px;line-height:1.45;opacity:.62;white-space:normal}
+.td-form__control{flex:0 1 auto;min-width:0;display:flex;align-items:center;gap:6px;padding-top:2px}
+.td-form__control input:not([type='checkbox']):not([type='radio']),.td-form__control select{min-width:0;box-sizing:border-box;padding:4px 7px;font-size:12px;background:rgba(127,127,127,.08);color:inherit;border:1px solid var(--dsh-border,rgba(127,127,127,.28));border-radius:5px}
+.td-form__control input[type='text']{width:320px;max-width:100%}
+.td-form__pair{display:inline-flex;align-items:center;gap:8px}
+.td-form__note{font-size:11px;opacity:.62;white-space:nowrap}
+.td-form__control input.td-form__wide{width:460px;max-width:100%}
+/* The dropdown list is drawn by the OS, not by this stylesheet, so it does not
+   inherit our colours. Without color-scheme, Windows paints a light popup under
+   our light-on-dark text and the options become unreadable: the option{background}
+   rule alone never applies to the native popup. */
+.td-form__control select,.td-route__row select{color-scheme:dark light}
+.td-form__control select option,.td-route__row select option{background:var(--dsh-bg,#1b1b1f);color:var(--dsh-fg,#e6e6e6)}
+.td-switch{position:relative;flex:none;width:34px;height:20px;padding:0;border-radius:10px;cursor:pointer;border:1px solid var(--dsh-border,rgba(127,127,127,.32));background:rgba(127,127,127,.18);transition:background .15s ease,border-color .15s ease}
+.td-switch__knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--dsh-text,currentColor);opacity:.72;transition:transform .15s ease,opacity .15s ease}
+.td-switch[data-on='true']{background:var(--dsh-accent,#4a8cff);border-color:var(--dsh-accent,#4a8cff)}
+.td-switch[data-on='true'] .td-switch__knob{transform:translateX(14px);background:#fff;opacity:1}
+.td-switch:disabled{opacity:.4;cursor:not-allowed}
+.td-switch:not(:disabled):hover{background:rgba(127,127,127,.3)}
+.td-switch[data-on='true']:not(:disabled):hover{background:var(--dsh-accent,#4a8cff)}
+.td-switch:focus-visible{outline:2px solid var(--dsh-accent,#4a8cff);outline-offset:2px}
+.td-form__error{margin:6px 0 0;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.4;background:rgba(200,60,60,.14);border:1px solid rgba(200,60,60,.32)}
+
+.td-view{height:auto}.td-view__body{overflow:visible}
+</style></head><body><div class="stage">
+    <h3>失败态 · 只读通道返回 500（需求清单那条红字必须还在）</h3>
+    <div style="width:720px;border:1px solid var(--dsh-border);border-radius:8px;overflow:hidden"><div class="td-view"><div class="td-view__bar"><span class="td-view__title">子代理台账</span><button type="button" class="td-tab__btn">刷新</button></div><div class="td-view__body"><div class="td-sec"><span class="td-sec__name">子智能体</span><span class="td-sec__note">共 0 个</span><button type="button" class="td-tab__btn" data-on="true" aria-checked="true" aria-checked="true">显示未运行子代理</button></div><div class="td-empty">本会话还没有子代理。把任务派给团队后，这里会出现每个子代理一行。</div><div class="td-sec"><span class="td-sec__name">任务板</span><span class="td-sec__note">共 0 条</span><button type="button" class="td-tab__btn" data-on="true" aria-checked="true" aria-checked="true">显示已完成任务</button></div><div class="td-empty">任务板上还没有任务。派活前先 team_task_create。</div><div class="td-sec"><span class="td-sec__name">用户要求清单</span><span class="td-sec__note">共 0 条 · 0 条待办</span><button type="button" class="td-tab__btn" data-on="false" aria-checked="false" aria-checked="false">显示已完成</button></div><div class="td-empty">读不到需求清单：http</div><div class="td-empty">还没有记录用户需求。用户提了新要求就先记一条：team_requirement action=add text="..."</div><div class="td-sec"><span class="td-sec__name">主代理总结的清单</span><span class="td-sec__note">1 条</span></div><div class="td-empty">读不到主代理总结的清单：http</div><div><div class="td-task" style="grid-template-columns:96px 1fr 40px"><div class="td-task__cell td-task__status" style="opacity:.62">状态</div><div class="td-task__cell" style="opacity:.62">顺序</div></div><div class="td-task" data-status="open" data-kind="need" style="grid-template-columns:96px 1fr 40px"><div class="td-task__cell td-task__status" data-open="true" data-status="open">待办</div><div class="td-task__cell td-task__subject td-task__subject--wrap" title="note-1 图标用 Pillow 画，512 再缩到需要的尺寸">图标用 Pillow 画，512 再缩到需要的尺寸</div><div class="td-task__cell td-move__box"><button type="button" class="td-move" title="往上挪一格，越靠上越先做" disabled>↑</button><button type="button" class="td-move" title="往下挪一格" disabled>↓</button></div></div></div><div class="td-sec"><span class="td-sec__name">其他说明</span><span class="td-sec__note"/><button type="button" class="td-tab__btn" data-on="false">展开全部 3 条</button></div><div class="td-group"><div class="td-group__head">约束<span class="td-group__count"> 1</span></div><div><div class="td-task" data-status="open" data-kind="constraint" title="约束" style="grid-template-columns:1fr"><div class="td-task__cell td-task__subject td-task__subject--wrap" title="note-2 机器没网，任何安装都得走本地文件">机器没网，任何安装都得走本地文件</div></div></div></div><div class="td-group"><div class="td-group__head">方向<span class="td-group__count"> 1</span></div><div><div class="td-task" data-status="open" data-kind="direction" title="方向" style="grid-template-columns:1fr"><div class="td-task__cell td-task__subject td-task__subject--wrap" title="note-3 先做面板再做协议段，段落比面板难改">先做面板再做协议段，段落比面板难改</div></div></div></div><div class="td-group"><div class="td-group__head">说明<span class="td-group__count"> 1</span></div><div><div class="td-task" data-status="open" data-kind="note" title="说明" style="grid-template-columns:1fr"><div class="td-task__cell td-task__subject td-task__subject--wrap" title="note-4 desktop profile 被 Electron 独占，截图只能离屏渲染">desktop profile 被 Electron 独占，截图只能离屏渲染</div></div></div></div></div></div></div>
+    <p style="margin-top:14px;opacity:.7">红字原文：读不到需求清单：http</p>
+  </div></body></html>

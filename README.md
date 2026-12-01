@@ -21,8 +21,13 @@
 | 拿到子代理结果后不再派活 | 提醒，`TEAM_REDISPATCH_NUDGE` |
 | 串行豁免 | 工具 `team_serial_ack`，只有三条闭集理由 |
 | 花名册 | 工具 `team_roster`：`list` / `match` / `append` |
+| 用户要求清单 | 工具 `team_requirement`：`add` / `sync` / `list` / `done` / `start` / `reopen` / `delete`，一个会话一个 JSON 文件 |
+| 自己梳理的那份 | 同一个工具加 `list="notes"`，另一个文件 `<sessionId>.notes.json`，id 前缀 `note-`，两本都要清到零才算能交付 |
+| 其他说明 | 约束 / 方向 / 补充说明，不分来源并成一组；没有「做完」这一档，只有 `action=delete`（过时或写错），也不参与收尾判定 |
+| 本会话还没有过需求记录就 spawn | 拒绝，`TEAM_REQUIREMENTS_REQUIRED`（写过一条后这道放过） |
+| 用户插了话、新要求还没 add 进清单 | 拒绝，`TEAM_REQUIREMENTS_REQUIRED`（每次插话都重新立起来） |
 | 输入框开关 | 槽位 `conversation.input.right`，一个图标，右键开面板 |
-| 设置页 | 槽位 `settings.section` + `settings.section.icon`，四组 22 项 |
+| 设置页 | 槽位 `settings.section` + `settings.section.icon`，五组 29 项 |
 | 台账视图 | 槽位 `conversation.view`，**顶栏** Chat / Trajectory / Context / Bill / Fleet 那一排里的一个 tab（`order: 40`） |
 | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl`，一行一个 JSON，只追加 |
 
@@ -33,11 +38,11 @@
 
 | 图 | 内容 |
 |---|---|
-| `icon-states.png` | 输入框图标四态：亮（本会话派发开）/ 灭（派发关）/ 禁用（插件关闭）/ 悬停，24px 与 16px 两套网格 |
-| `chip-and-panel.png` | 图标 + 右键快捷面板：复用策略与本会话派发模式各一个下拉、六项长期开关、「进入详细设置」入口 |
-| `settings-section.png` | 设置页条目：四组 22 项 |
-| `view-tab.png` | 顶栏台账：上下两块（子智能体十列 / 任务板五列），720 / 680 / 640 三档宽度，含两块都空的状态 |
-| `view-tab-narrow.png` | 窄窗口下的掉列顺序 |
+| `view-tab.png` | 顶栏台账：上面一行一个子智能体，下面一行一条任务，再一块需求清单 |
+| `view-tab-narrow.png` | 同一张表在窄窗口下的样子：列按优先级依次掉 |
+| `settings-section.png` | 设置页条目：五组 29 项 |
+| `chip-and-panel.png` | 输入框右侧图标三态，加右键快捷面板 |
+| `icon-states.png` | 图标在 16px / 24px 下的细节 |
 
 重新生成：`TD_SHOT_DIR=screenshots node 工具/render-fixtures.mjs && TD_SHOT_DIR=screenshots python 工具/shoot.py`（第二句要 python 版 playwright + chromium；不设 `TD_SHOT_DIR` 时默认写 `中间产物/截图`）。
 
@@ -77,7 +82,9 @@ bash scripts/install-local.sh web        # 或指定 profile
 
 ## 各个开关在做什么
 
-24 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 22 项出现在设置表单（`FORM_FIELDS`），`enabled` 归插件列表、`sessions` 由界面自动维护。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
+34 项，与 `src/config.js` 的 `DEFAULTS` 一一对应。其中 29 项出现在设置表单（`FORM_FIELDS`）；`enabled` 归插件列表、`sessions` 由界面自动维护，另外三个（`showCompletedRequirements` / `showCompletedInPanel` / `showIdleSubagents`）是面板自己的开关，只挂在顶栏那几块的标题上，不进设置页。全部标了 `.volatile()`——不标的话字段连设置页都进不去，只能在文件里手改。
+
+表单实际渲染的输入框是 26 个，比 `FORM_FIELDS` 少一个：`maxBlockedPerTurn` 只在 `mode: enforce` 下出现，`warn` 模式从不下发拒绝，留着那个输入框等于摆一个不生效的旋钮。
 
 | 开关 | 原理 | 默认 |
 |---|---|---|
@@ -93,17 +100,28 @@ bash scripts/install-local.sh web        # 或指定 profile
 | `subagentReasoning` | 同上，推理强度 | `same` |
 | `subagentGoalMode` | 打开后，每次派发的 prompt 首段必须原样带上目标模式指令（`create_goal` → 按轮推进 → `update_goal`） | `false` |
 | `meaningfulSubject` | 打开后，要求派活时给对方起能看出在做什么的名字，不用 `t1`/`t2`/`agent-1`；`team_task_list` 的「主题」列取的就是这个名字 | `true` |
+| `deliverGate` | 收尾闸门。开 → 两本清单（用户要求 + 自己梳理的）还有没清的条目时，宿主不让你关掉这一轮（`agent/turn-stopping` 里 `steer` 一条，正文点名哪几条没结束、该用 `done` 还是 `delete`）。**子代理还在跑不拦**：在这个宿主里结束这一轮就是等它的正确姿势，它的结果会作为一条新消息进来，拦着只会逼模型去调没用的工具凑步数。关 → 这道闸门整条消失 | `true` |
+| `pollGuard` | 轮询闸门。开 → 子代理还在跑时 `wait_agent` / `list_agents` 被拒（`TEAM_POLL_BLOCKED`，理由写清在等谁），等它的正确做法是结束这一轮。关 → 允许反复查状态 | `true` |
 | `maxBlockedPerTurn` | 同一轮被 `TEAM_DISPATCH_REQUIRED` 拒到第 N 次就放行并记 `TEAM_DENY_CAP_REACHED`。防死锁阀，不是许可。只作用于 spawn 闸门 | `3` |
-| `litterNudges` | 板上有未关闭任务、这一轮又没派新活时提醒一句。每会话最多 2 次 | `true` |
-| `redispatchNudge` | 连续派发：拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理。它管两处——子代理回报那条收据里的「三步动作」（关掉就不催），以及「这一步没派活」的运行期提醒 | `true` |
+| `litterNudges` | 板上有未关闭任务、这一轮又没派新活时提醒一句。每会话最多 2 次。**子代理还在跑时不说**：任务开着的执行者还没交卷，这时候催「把手上这批收口」是让人去做一件做不完的事 | `true` |
+| `redispatchNudge` | 连续派发：拿到子代理的结果之后、或者接到用户的新要求之后，会继续派发给子代理。它管两处——子代理回报那条收据里的「三步动作」（关掉就不催），以及「这一步没派活」的运行期提醒。提醒按 6 步的间隔说，但**子代理还在跑的时候不说**：等待本身就不是「没派活」，冲着正确的等待状态喊「你怎么还没派」只会把主代理逼去调没用的工具应付 | `true` |
 | `resumeInterrupted` | 子代理因为报错或卡住停下时，先 `send_message` 让它接着做（带上「卡在哪 / 下一步做什么」），两次救不回来才由主对话接手。关掉就直接接手 | `true` |
+| （无配置项） | 僵死子代理核对：面板上还挂着「运行中」、但宿主报的活动状态已经不是 `running` 的子代理，下一步会提醒主对话去核实——还活着就继续等，真死了就 `send_message` 救或者接手。判死活只认 `listDescendants` 的活动状态，不看插件自己那张事件表；同一个子代理只喊一次，名单读失败时一声不吭（误报比不报更贵） | 常开 |
 | `rosterPath` | 花名册文件 | `~/.dsh/agent-roster.md` |
 | `metricsPath` | 台账文件 | `~/.dsh/team-dispatch-metrics.jsonl` |
 | `rosterBackupDir` | `team_roster append` 之前那份原文的存放目录 | `~/.dsh/agent-roster-backups` |
+| `requirementTracking` | 用户要求清单总开关。关 → 不读清单文件、不往协议段注入那一段、`team_requirement` 照旧可用但读到的永远是空清单，顶栏那块也不显示 | `true` |
+| `requirementGate` | 开工闸门，两层。第一层：本会话还没有过一条需求记录时，`team_task_create` 与 `subagent` / `subagent_fork` 两条路都拒 `TEAM_REQUIREMENTS_REQUIRED`，理由里给出 `team_requirement action=add` 与 `action=sync` 两条路，写过一条后这层放过。第二层：用户插话之后，这次的新要求没 add 进清单之前，同样两条路都拒，`action=add` 或 `action=sync` 成功后清掉。两层都排在串行声明之前——声明串行不是跳过梳理需求的理由 | `true` |
+| `requirementNudge` | 清单里还有 `open` 项时，每轮开头在协议段里加一句「## 需求清单还有没做完的」。关掉只是不催，清单本身照常注入 | `true` |
+| `autoPurgeRequirements` | 做完的需求自动清掉：把状态是 done 的条目从清单文件里摘掉，`seq` 与 `open` 原样保留（所以删掉之后新加的 id 不回收）。什么时候动手由下一行的 `requirementPurgeTiming` 决定，这个是总开关，关掉则时机设成什么都不清 | `false` |
+| `requirementPurgeTiming` | 需求清理时机。`off` 不清；`immediate` 只在刚把某条标成 done 的那一次调用里清；`next-turn` 反过来，标 done 的那次不动，等下一次别的 `team_requirement` 调用或下一轮开头再补做 | `off` |
+| `showCompletedRequirements` | 只筛顶栏需求清单那块里已完成的条目：开则留着，关则不显示。和任务板那个 `showCompletedInPanel` 是两个开关，互不影响。它不进设置页，开关挂在顶栏那一块的标题上 | `false` |
+| `requirementDir` | 需求清单目录，一个会话一个 JSON 文件（`<sessionId>.json`，`sessionId` 里非 `[A-Za-z0-9_-]` 的字符换成 `_`）。`team_requirement` 读写这里 | `~/.dsh/team-requirements` |
 | `autoPurgeCompleted` | 开启后让模型把已完成任务从板上删掉；关掉就一直留在板上 | `true` |
 | `purgeTiming` | `off` 关掉催删，只靠协议段里那条规矩自己清；`next-turn` / `immediate` 当前都走同一个位置——任务 complete 之后入待清理队列，下一次 `agent/pre-step` 提醒。两个值都合法、都会被归一保留，但实现里还没有分开的触发点 | `next-turn` |
 | `purgeNudgeLimit` | 同一条任务最多被催几次。超了就写一条 `purge:unfulfilled` 并停止再提——没人执行的提醒只是占上下文 | `2` |
-| `showCompletedInPanel` | 只筛**任务板**里的 `status === 'completed'`：开则置灰留在原位，关则不显示。**子智能体那块不受它影响**——那张表列的是「这个会话派过哪些子代理」，收工的代理照样在，否则查不到谁干过什么。`deleted` 的任务永远不显示 | `false` |
+| `showCompletedInPanel` | 只筛**任务板**里已完成的任务：开则置灰留在原位，关则不显示。**子智能体那块不受它影响**——那张表列的是「这个会话派过哪些子代理」，收工的代理照样在，否则查不到谁干过什么。已删除的任务永远不显示。开关同样挂在顶栏标题上，不进设置页 | `false` |
+| `showIdleSubagents` | 顶栏子智能体那块要不要显示已经不在跑的代理。默认关，只列运行中的；打开后收工的也留着，能看到这个会话一共派过谁。同样只挂在顶栏标题上，不进设置页 | `false` |
 | `purgeArchive` | 任务 complete 的那一刻就把 id 和 subject 写进台账（`event: purge:archived`），这样行被删掉之后审计线索还在 | `true` |
 
 **没有 `mode: off`。** 关掉插件就那一件事，`enabled` 已经说了；表单里再来一个 off 就是两个门管同一个开关，一处关掉、另一处还显示开。旧存档里 `mode: off` 会被归一成 `enforce`，`enabled` 保持原样。
@@ -173,7 +191,7 @@ bash scripts/install-local.sh web        # 或指定 profile
 {"ts":"2026-11-28T03:21:14.882Z","session":"session-…","turn":3,"step":7,"event":"deny","tool":"subagent","taskBoard":0,"code":"TEAM_DISPATCH_REQUIRED","reason":"…","mode":"enforce"}
 ```
 
-`event` 取值：`deny` / `allow` / `serial_ack` / `task_created` / `task_claimed` / `task_completed` / `dispatch` / `roster_hit` / `roster_append` / `board_missing` / `nudge` / `purge:archived` / `purge:unfulfilled`。
+`event` 取值：`deny` / `allow` / `serial_ack` / `preflight` / `task_created` / `task_claimed` / `task_completed` / `dispatch` / `roster_hit` / `roster_append` / `board_missing` / `nudge` / `requirement_seeded` / `purge:archived` / `purge:unfulfilled` / `resume` / `route-aligned` / `route-align-failed`。
 
 数一数各类拦截：
 
@@ -227,53 +245,149 @@ grep -o '"code":"TEAM_[A-Z_]*"' ~/.dsh/team-dispatch-metrics.jsonl | sort | uniq
 - **`external` 子代理跳过**，和宿主自己的子代理列表一致。
 - **「还在跑」只认 `subagentTiming.active`。** 宿主在投影里不发 `running` 这种键，只发 `settledMs`（已收工的累计耗时）和一个可选的 `active`。有 `active` 就是在跑，没有就是已收工——按别的键判会把所有行都当成已完成，每秒走表也永远起不来。
 - **两张表两种口径。** 上面那张列的是「这个会话派过哪些子代理」，**不管它现在还在不在跑**；下面那张列的是「还有哪些活没干完」。收工的代理照样在表里、状态写「已收工」、「在做什么」写破折号（花名册那条记录只说明它上一次干什么，画在收工行上会被读成活还没完）。行不抽走还有一个原因：抽走会让表格在指针底下跳，而且行没了就看不出它到底是收工了还是卡住了。
-- **「显示已完成任务」只筛任务板**（对应 `showCompletedInPanel`，默认关），挂在**任务板那一块的标题上**。它不筛上面那张表，也不该挂顶栏——挂顶栏会被读成「筛子智能体」。
+- **三个显示开关都挂在各自那一块的标题上**，不进设置页：`showIdleSubagents` 挂子智能体块（默认关，只列运行中的），`showCompletedInPanel` 挂任务板块（默认关，已完成的不显示），`showCompletedRequirements` 挂需求清单块（默认关，已完成的条目不显示）。任务板那个不筛上面那张表——它俩是两张表，口径本来就不同。
 
 列宽按百分比分（`[4,15,8,18,21,9,8,7,5,5]`），每列先拿最小值再分余量；窗口变窄按固定顺序掉列（步数 → 轮数 → 缓存命中 → 模型 → 耗时 → 在做什么），640px 十列仍在，440px 以下才轮到「在做什么」。地板定得比看上去该有的窄是有原因的：十列地板加起来 462px，640px 窗口的内容盒只有 464px（`640 - 32 - 16*9`），地板再宽一点就会触发挤压分支，每列都被压到地板以下，反而更难看。
 
+## 用户要求清单
+
+任务板记**派出去的活**（谁在做、卡在谁身上），需求清单记**用户从头到尾提的要求**（验收基线）。两件事分开存，因为它们的生命周期不一样：任务做完就删，要求得留到用户说「可以了」。混在一张表上，删任务的时候会把「用户要过什么」一起删掉。
+
+工具是 `team_requirement`，七个 action：
+
+| action | 干什么 |
+|---|---|
+| `add` | 加一条。`text` 必填，空字符串返回 `{ok:false, error:'text-required'}`；同样的文本已经有一条还开着，返回原来那条、不重复加 |
+| `sync` | 一次性覆盖整份清单，开工时用这个。`items` 一条一行，行首带 `[x] ` 的算已完成；同文本沿用旧 id 和旧状态 |
+| `list` | 读清单，返回 `{ok:true, stats, items}` |
+| `done` | 标完成，`id` 找不到返回 `{ok:false, error:'not-found'}` |
+| `start` | 标「进行中」——认领了但没交，面板上跟没动过的区分开，仍不算做完 |
+| `reopen` | 重新打开 |
+| `delete` | 删掉 |
+
+落盘是 `<requirementDir>/<sessionId>.json`，默认 `~/.dsh/team-requirements`，一个会话一个文件。`sessionId` 里非 `[A-Za-z0-9_-]` 的字符换成 `_`。文件读坏或不存在都当空清单处理，不抛——一份坏掉的清单不该让整个会话起不来。
+
+清单在协议段里长这样（`src/requirements.js` 的 `requirementBlock`，下面是真跑出来的输出）：
+
+```
+## 用户要求清单（还差 2 条没做完）
+这些是用户从头到尾提的全部要求，不是任务板。任务板只记已经派出去的活，这里记的是用户说过的话。
+- [ ] req-1 把插件装上并确认面板出现
+- [ ] req-2 检查每个设置键是否真的生效
+还剩 2 条没干，抓点紧：接手一条就先标 in_progress（team_requirement action=start id=req-1），做完再改成 done（action=done），清单全清空之前不许说「都做完了」。
+
+## 主代理总结的清单（1 条，这些不是用户要求）
+这是主代理自己梳理出来的：打算怎么做、从环境推出来的判断、还没拿准的方案。
+- [ ] note-1 待办 图标用 Pillow 画，512 再缩
+做完的标 done、想错或过时的删掉，都带上 list="notes"（team_requirement action=delete list="notes" id=<条目 id>）。别把它当「用户说过」。
+
+## 其他说明（3 条，不分来源）
+这些不是活，也没有「做完」这一档：不用为它们改代码，也不用等它们结束。
+- req-3 约束 不许改用户已装的插件
+- req-4 方向 先按 A 方案做
+- note-2 约束 只能离线跑，机器没网（主代理记的）
+只有过时或写错了才删：team_requirement action=delete id=<条目 id>（主代理记的那几条再带上 list="notes"）。别为了「清空」把还成立的约束删掉。
+```
+
+三段是三种东西，不是三种排版：**用户提的活**欠着就要做，**主代理自己记的活**也欠着但欠的是自己，**其他说明**根本不欠——一句「只能离线」永远不会做完。第三段不分来源，用户提的和主代理推的并在一起，因为看的人只关心「现在还有哪些前提成立」；名字叫「其他说明」而不是「约束与方向」，是因为这一组里还有「说明」这一类，只写前两个会把它漏在名字外。
+
+最后那句「只有过时或写错了才删」是必须的：清单每轮都会重新注入，一条用户早就改主意的约束留在里面，下一轮照样被当成「用户说过的」送到模型眼前。做过的标 `done` 只是把活结掉，作废的得真删。
+
+`- [x] ` 前缀代表已完成，`sync` 时手写这个格式也能被识别。默认只列 20 条，超了加一句「还有 N 条没列出来」。一条 open 都没有时整段返回空串，装配器当没有这一段——全做完的清单不该再占上下文。
+
+顶栏那块跟着清单走：标题写「共 N 条 · M 条待办」，`showCompletedRequirements` 关掉时只留 `open` 的。`requirementTracking` 关掉整块不显示。
+
+### 两本账：用户说的，和我自己梳理的
+
+用户那句话和模型自己的执行方案，在下一轮会被同等对待——都是「已经确认过的前提」。所以它们不能存在同一个列表里。
+
+| | 用户那本 | 自己那本 |
+|---|---|---|
+| 记录什么 | 用户原话提的要求、方向、约束 | 打算怎么做、从环境推出来的约束、还没拿准的判断 |
+| 怎么调 | `team_requirement action=add`（默认 `list="user"`） | 加 `list="notes"` |
+| id 前缀 | `req-` | `note-` |
+| 落盘 | `<requirementDir>/<sessionId>.json` | `<requirementDir>/<sessionId>.notes.json` |
+| 面板 | 「用户要求清单」 | 「主代理总结的清单（不是用户要求）」 |
+| 进协议段 | 「## 用户要求清单（还差 N 条没做完）」 | 「## 主代理总结的清单（N 条，这些不是用户要求）」 |
+
+自己那本的标题里就写着「不是用户要求」，正文头一句是「这是我自己梳理出来的判断，不是用户提的要求，别拿它当『用户说过』」。不放这句，两张表长得一样，下一轮读注入的时候没人分得清哪条是用户要的。
+
+**两条不重复**：`add` 先算相似度（字符二元组，`hit / min(len)`，阈值 `0.5`），命中就把新内容用 `；` 接在原条目后面，返回 `{mergedInto: 'req-3'}`，不新开一条。用户补细节最常见，而补细节不该变成两张要清的条目。
+
+**两本都要清到零**才算这一轮能收（`req-148`）：用户那本清到零是活干完了，自己那本清到零是判断都落定了。一条想错的判断留在账上，下一轮会被当成前提继续推——所以 `done` 和 `delete` 在两本上同样适用，只是清自己那本每句都得带 `list="notes"`。
+
+**其他说明例外**（`req-149`）：它们没有「做完」这一档，`action=done` / `action=start` 打上去会返回 `{ok:false, error:'not-a-task'}`——一句「只能离线」不会因为代码写完了就不成立，标成 `done` 只会让下一轮真需要它的时候找不到。它们的出口只有 `action=delete`：过时了，或者当初就写错了。也正因为如此，它们不参与收尾判定，只在文案里提一句「那些不是活，别去动」——算进欠账，模型就只剩撒谎和永远收不了尾两条路。
+
+清法也自动：`autoPurgeRequirements` 那条流水线两本都扫，台账里记 `notes:note-3` 这种带前缀的 id，一眼看得出清的是哪本。
+
+### 开工前先梳理需求
+
+接到用户任务，第一件事是把他的要求写进清单，再建任务、再派活。`requirementGate` 开着（默认）时，本会话还没有过一次成功的 `add` 或 `sync`，`team_task_create` 和 `subagent` / `subagent_fork` 都会被拒一次，错误码 `TEAM_REQUIREMENTS_REQUIRED`，理由里给出下一步：
+
+```
+需求清单还是空的，team_task_create 被拒绝。下一步：先用 team_requirement action=sync 把用户从头到尾提的要求写进清单（items 一条一行，已经做完的加 "[x] " 前缀），再回来建任务。任务板记派出去的活，清单记用户说过的要求——先把要求对齐了，任务才建得对。
+```
+
+派发那条路的理由结构一样，只是把工具名换成被拒的那个（`subagent` / `subagent_fork`），最后一句换成「清单跟任务板是两件事」。两处都在 `src/guard.js`：`decideSpawn` 里那段是 Gate 1.5，`decideTaskCreate` 里那段在写作用域检查之前。
+
+三条放行条件：`requirementGate` 关掉；本会话已经成功 `add` / `sync` 过一次（写一次就够，之后清空清单也不算没梳理过）；被拒满 `maxBlockedPerTurn` 次后的上限放行照旧生效——一个不知道怎么写清单的模型不该被彻底锁死。`list` / `done` / `reopen` / `delete` 不落这个戳：它们没有写进任何新要求。
+
+这道闸排在串行声明之前。声明 `team_serial_ack` 不是跳过梳理需求的理由，两道闸是两件事。
+
 ## 冒烟测试
 
-不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置；这五份脚本只在工作区有一份，不进 npm 包。
+不装 DSH 也能跑：构造一个假 context 把插件挂上去，用假工具调用驱动真实钩子。命令里的 `工具/` 是仓库里的位置；这几份脚本只在工作区有一份，不进 npm 包。
 
 ```bash
-node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断、收据四种由头、轮内复查（每 6 步一次，派过也说）、路由对齐（七条）、派发前检查（十四项）、状态重放、配置归一、台账字段
+node 工具/smoke.mjs            # 三闸门、串行豁免、拦截上限、催收/催删/连续派发/子代理中断/僵死子代理、收据四种由头、轮内复查（每 6 步一次，派过也说，但子代理还在跑时不说）、路由对齐（七条）、派发前检查（十四项）、需求闸门与清单落戳、状态重放、配置归一、台账字段
 node 工具/ui-selftest.mjs      # 十列列宽与掉列顺序、十格格式化、sessions 编解码、模型目录、client 与 ui 的一致性
 node 工具/client-residue.mjs   # enabled: false 时零槽位、零 <style>；打开时四个座位（图标 / 设置页条目 / 设置页图标 / 顶栏视图）各一个，侧栏座位一个都不注册；文案与 A/B 已删的反向断言；花名册按 createdAt 挡同名串台；running 只认 active；面板八项都走 setOwn
 node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个会话、同一 ctx 改 reusePolicy 即生效、收据四种由头各有开场句且跟着 live config 装配
+node 工具/verify-settings.mjs  # 逐键核对 DEFAULTS / FORM_FIELDS / 服务端消费点三处是否对得上，把只到界面没接线的键单列出来
 ```
 
-实测（`node <文件>` 直接取末行汇总）：
+每份管的事：
 
-| 文件 | 实测 |
+| 文件 | 测什么 |
 |---|---|
-| `smoke.mjs` | 217 通过 0 失败 |
-| `ui-selftest.mjs` | 249 通过 0 失败 |
-| `client-residue.mjs` | 81 通过 0 失败 |
-| `verify-injection.mjs` | 38 通过 0 失败 |
-| `render-fixtures.mjs` | EXIT=0 |
+| `smoke.mjs` | 钩子层。闸门的六种拒绝码与放行路径、串行声明三闭集、拦截上限、三类提醒、子代理中断两条文案、僵死子代理核对（五条路径）、收据四种由头、轮内复查节奏、路由对齐七条、派发前检查十四项、需求闸门与 `requirement_seeded` 落戳、状态重放、配置归一、台账字段 |
+| `ui-selftest.mjs` | 服务端面板。十列的列宽与掉列顺序、十格格式化、`sessions` 编解码、模型目录、`client.js` 与 `ui.js` 的常量一致性 |
+| `client-residue.mjs` | 客户端残留。关掉时零槽位零样式；打开时四个座位各注册一个、侧栏座位零注册；已删文案的反向断言；花名册同名串台；`running` 只认 `active` |
+| `verify-injection.mjs` | 注入装配。子代理沿父链找到真正点过开关的会话、同一 `ctx` 改 `reusePolicy` 下一次请求即生效、收据四种由头各有开场句且跟 live config 走 |
+| `verify-settings.mjs` | 设置键落地。逐键对三处：`DEFAULTS` 有、`FORM_FIELDS` 有、服务端真有消费点。对不上的单列，不混进通过项 |
 
-合计 **585 项，0 失败**（217 + 249 + 81 + 38）。脚本不写死项目目录结构：从自己
-所在位置向上找带 `package.json`、且 `name` 为 `dsh-team-dispatch` 的那一层当插件根；向上找不到
-（插件在 `结果/` 下，是子目录不是祖先）再从上一层的子树扫两层，扫到
-`结果/dsh-team-dispatch/`，定位逻辑只此一份。
+断言脚本不写死项目目录结构：从自己所在位置向上找带 `package.json`、且 `name` 为
+`dsh-team-dispatch` 的那一层当插件根；向上找不到（插件在 `结果/` 下，是子目录不是祖先）
+再从上一层的子树扫两层，扫到 `结果/dsh-team-dispatch/`，定位逻辑只此一份。
 
-这五份脚本只有一份，在 `工具/`，不进 npm 包（`files` 里没有 `工具/`）。
-脚本本身不写死项目目录结构，从自己所在位置向上找插件根，所以换个位置也照样能跑。
+这几份脚本只有一份，在 `工具/`，不进 npm 包（`files` 里没有 `工具/`）。
 
-`工具/` 下另有五个 `.mjs` 同样只在工作区，不进包：
+每份脚本的终态都是「0 失败」，但具体条数每版都在变（加断言就涨），所以这里不抄数字——
+跑一遍看末行。判断标准只有一条：失败为 0。有失败时先读它自己打出来的那条断言名，
+再翻验证报告对应章节，那里按版本记了每次失败的原因和修法。
+
+需求闸门落地时 `smoke` 红过一批：老断言在 `subagent` 那一步先撞上
+`TEAM_REQUIREMENTS_REQUIRED`，还没走到自己要验的分支；另有一条「注入文本 ≤72 行」
+因为清单那几行变长而超限。两处都改在断言侧，不是放宽功能——改法见验证报告里
+需求清单那一节。
+
+`工具/` 下另有八个 `.mjs` 同样只在工作区，不进包：
 
 - `prove-injection.mjs`：把插件挂到假 ctx 上，逐项打出注入文本随开关的变化。跟 `verify-injection.mjs` 的分工是前者只打印、后者做断言，所以它不上表。
 - `dump-presence.mjs` / `dump-presence2.mjs`：打出六种由头的实际正文。前一份管 `turn`、`settings`、`user`，后一份先走一次 `subagent` 的 `post-execute` 记下「有结果回来了」，才看得到 `reply`，再靠改 `sessions` 里的派发开关触发 `open` / `close`。
 - `scan-session.mjs`：从会话文件里翻 team-dispatch 的证据。会话文件是多个 zstd frame 连在一起，`zlib.zstdDecompressSync` 一次只吃一个 frame，所以先按 frame 边界切开再拼回 JSONL。
+- `probe-route-align.mjs`：临时探针，用来抓子代理路由对齐那一次真调用。它的断言版本已经搬进 `verify-injection.mjs`，这份留着现场排查。
+- `verify-live-config.mjs`：对着一份真实的已安装 profile 读 live config，核对界面改过的值有没有真的落进 `rawConfig`。
 - `verify-real.mjs`：核对已安装副本的花名册真落盘与备份 sha256，下面单独说。
+- `render-fixtures.mjs`：驱动 `client.js` 导出组件出 HTML 给 playwright 拍照，见本节末尾。
 
-这五个不参与上表那 585 项的统计：它们要么只打印不断言，要么要真宿主才能跑。
+这八份不参与上表那几项的统计：它们要么只打印不断言，要么要真宿主、真 profile 才能跑。
 
 `shoot.py` 也在 `工具/`，不是 JS 测试，不在这张表里：截图目录同样由 `TD_SHOT_DIR` 指定，
 没设时取 `工具/` 旁边的 `中间产物/截图`。
 
-`npm pack` 出来的包是 16 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
-`index.js`、`package.json`、`scripts/` 3 份、`src/` 7 份。
+`npm pack` 出来的包是 17 份文件：`LICENSE`、`README.md`、`client.js`、`cordis.patch.yml`、
+`index.js`、`package.json`、`scripts/` 3 份、`src/` 8 份。
 
 `render-fixtures.mjs` 的截图目录由 `TD_SHOT_DIR` 指定；没设时写 `中间产物/截图`
 （目录存在时），否则落到系统临时目录，不往 `node_modules` 里造文件。
@@ -297,10 +411,16 @@ node 工具/verify-injection.mjs # 子代理沿父链找到点过开关的那个
 | 恒在 | 「## 连续派发（主动，不等提醒）」：判定结果 → 重新差分剩余活 → 立刻派下一批，三步同一步做完；不派的例外只有依赖链、同一批文件、共用外部状态 |
 | `preflightCheck` | 开 → 「## 派发前先回读任务」（派之前用 `team_task_get` 读回目标任务，核四件事，有问题先改）。关掉时这一段整段不出现，不是留个空壳 |
 | `resumeInterrupted` | 开 → 「## 子代理中断：先救它」（`send_message` 带上卡在哪、下一步做什么，两次救不回才接手）；关 → 「## 子代理中断：主对话接手」 |
+| 恒在（提醒，不进协议段） | 「面板上还挂着「运行中」的子代理 X，宿主报的活动状态已经不是 running 了」：`subagent/end` 没送到时，面板和主对话都会以为队友还在跑。每个 step 用 `subagents.listDescendants()` 核对一次活动状态，对不上就发一条，同一个子代理只发一次；名单读失败不发（把读失败当成「它死了」会误伤活着的队友）。核对出僵死的同时把它从「在跑」表里划掉，否则下一步会拿着一张过期的名单继续问宿主 |
 | `followMainModel` | 开 → 「## 模型跟随主对话」（主对话换模型后新派的也跟着换）；关 → 「## 模型不跟随主对话」（按固定模型来）。开的时候不只是这段文字：子代理自己的 `agent/pre-step` 会真去对齐路由，见「子代理换模型：跟随是真的跟随」 |
 | `meaningfulSubject` | 开 → 「## 子代理要有名字」（`roster-parse` 这种，不用 `t1`/`t2`/`agent-1`） |
 | `litterNudges` / `redispatchNudge` | 关掉哪一个，就在「## 本会话关掉的提醒」里点名说清，不留含糊 |
+| `deliverGate` | 开 → 「## 收尾前先看两件事」：子代理在跑可以什么都不做就结束这一轮（它的结果会作为一条新消息进来，别为了等它去调没用的工具凑步数）；清单还有没做完的活才会被顶回来——其他说明不算，它们永远做不完 |
 | `maxBlockedPerTurn` | 「## 本会话的上限」写明每轮最多拦几次，以及放行是防死锁、不是许可 |
+| `requirementTracking` | 开 → 三段依次注入：「## 用户要求清单（还差 N 条没做完）」（在办的行首是 `[~]`，末尾一句「清单全清空之前，不许说『都做完了』」）、「## 主代理总结的清单」（标题里就写着不是用户要求）、「## 其他说明（不分来源）」（明说没有「做完」这一档，只有过时或写错才删）。关 → 三段都不注入，两个清单文件也不读 |
+| `pollGuard` | 开 → 收尾那段会多一句「走的时候别去敲它的门」：子代理还在跑时 `wait_agent` / `list_agents` 被拒，结束这一轮就是等它。收尾段关掉时这条规则自己占一段。关 → 一个字都不提 |
+| `requirementGate` | 开 → 「## 开工前先梳理需求」：接到任务先用 `action=sync` 一次写完，写之前建任务和 spawn 都被拒；中途补的和插话带来的用 `action=add`，写过一次不等于之后免检。为了行数预算这段压成了一行，不是多段 |
+| `requirementNudge` | 开且清单里还有没清完的 → 再补一段「## 需求清单还有没做完的」：清单是欠账不是参考资料，每轮挑一条能推进的；顺手清清单——做完的标 `done`，想错或过时的用 `action=delete` 删掉；其他说明没有「做完」这一档，标 `done` 会被拒。关 → 这一段不出现 |
 
 子代理继承父会话：一层层往上找到那个真正点过开关的会话，所以父会话关着的时候它派出去的活也关着。父会话自己没有条目时按 `defaultDispatchOn` 起步。
 
@@ -398,11 +518,12 @@ bash scripts/uninstall-local.sh desktop 20261127-194238       # 或指定时间�
 
 | 数字 | 实测值 | 核对命令（在插件根跑） |
 |---|---|---|
-| `DEFAULTS` 项数 / 开关表行数 | 24 / 24 | `node -e "import('./src/config.js').then(c=>console.log(Object.keys(c.DEFAULTS).length))"` |
-| 设置表单项数（`FORM_FIELDS`） | 22 | 同上，把 `DEFAULTS` 换成 `FORM_FIELDS`，取 `.length` |
-| 设置页分组 / 快捷面板可写控件 | 四组（`group.policy` `group.runtime` `group.purge` `group.files`）/ 8 个（2 下拉 + 6 开关） | `grep -n "'group\." client.js`；`grep -cE "^\s+(item|picker)\('" client.js` |
+| `DEFAULTS` 项数 / 开关表行数 | 32 / 32 | `node -e "import('./src/config.js').then(c=>console.log(Object.keys(c.DEFAULTS).length))"` |
+| 设置表单项数（`FORM_FIELDS`） | 27（表单实际渲染 26 个输入框，`maxBlockedPerTurn` 只在 `enforce` 下出现） | 同上，把 `DEFAULTS` 换成 `FORM_FIELDS`，取 `.length` |
+| 设置页分组 / 快捷面板可写控件 | 五组（`group.policy` `group.runtime` `group.purge` `group.requirements` `group.files`）/ 8 个（2 下拉 + 6 开关） | `grep -n "'group\." client.js`；`grep -cE "^\s+(item|picker)\('" client.js` |
 | 台账列数 | 子智能体十列 / 任务板五列 | `grep -n "COLUMNS = \[" src/ui.js`；`grep -n "const columns = \['id'" client.js` |
-| 测试条数 | smoke 217 / ui-selftest 249 / client-residue 81 / verify-injection 38，合计 585 | `for f in smoke ui-selftest client-residue verify-injection; do node 工具/$f.mjs \| tail -1; done` |
+| 测试条数 | 每版都变，只要求 0 失败；当前是 smoke / ui-selftest / client-residue / verify-injection / verify-settings 五份全绿 | `for f in smoke ui-selftest client-residue verify-injection verify-settings; do node 工具/$f.mjs \| tail -1; done` |
+| npm 包内文件数 | 17 份（`src/` 8 份） | `npm pack --dry-run` |
 
 ## 许可
 

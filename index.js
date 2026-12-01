@@ -21,6 +21,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 import {
   CODE,
@@ -29,11 +31,13 @@ import {
   SERIAL_REASON_CODES,
   buildDispatchAddendum,
   buildProtocolText,
+  subagentSection,
 } from './src/protocol.js'
 import {
   DEFAULTS,
   DEFAULT_BACKUP,
   DEFAULT_METRICS,
+  DEFAULT_REQUIREMENTS,
   DEFAULT_ROSTER,
   DISPATCH_MODES,
   FORM_FIELDS,
@@ -69,23 +73,38 @@ import {
   readTaskDetail,
   resumeAlreadyNotified,
   takeResumePending,
+  noteChildStart,
+  noteChildEnd,
+  noteReuseForced,
+  takeStaleChildren,
+  forgetStaleChild,
+  applyChildActivity,
+  runningChildren,
+  deliverBudget,
+  noteDeliverBlocked,
   toolAdmitted,
   toolName,
 } from './src/state.js'
 import {
   BOARD_CREATE,
   BOARD_UPDATE,
+  POLL_TOOLS,
   SPAWN_TOOLS,
   decideSerialAck,
   decideSpawn,
+  decidePoll,
   decideTaskCreate,
   decideTaskUpdate,
+  noteRequirementSeeded,
   litterNudge,
+  coldStartNudge,
   purgeNudge,
   redispatchNudge,
 } from './src/guard.js'
 import { createRoster, rosterRows } from './src/roster.js'
 import { TOOL_NAMES, buildTools } from './src/tools.js'
+import { backgroundItems, emptyBook, encodeBook, moveRequirement, notesPath, openNeeds, openRequirements, parseBook, removeDoneRequirements, requirementPath, requirementStats } from './src/requirements.js'
+import { decideDeliver, deliverObjection, requirementRow } from './src/deliver.js'
 
 const TAG = '[team-dispatch]'
 
@@ -99,6 +118,9 @@ export const inject = ['tools', 'systemPrompt']
 
 /** Where the panel reads "what is this agent doing now". */
 const ROSTER_ROUTE = '/api/team-dispatch/roster'
+
+/** 用户要求清单的只读通道：面板读它，跟任务板是两份账。 */
+const REQUIREMENTS_ROUTE = '/api/team-dispatch/requirements'
 
 /** The roster changes only when a tool appends; a longer window would show stale rows. */
 const ROSTER_CACHE_MS = 2000
@@ -125,6 +147,36 @@ const SUMMARY_MAX = 120
  *
  * @returns {object|undefined}
  */
+/**
+ * 这一次 team_requirement 调用到底写成了没有。
+ *
+ * 只认 ok === true：失败的结果也带 ok:false，把它当成功就等于闸门自己骗自己。
+ * 结果形状按宿主那几种兜一遍，读不出来就当没写成——宁可多拦一次。
+ *
+ * @param {unknown} result - the `tools/post-execute` result.
+ * @returns {boolean}
+ */
+function requirementWritten (result) {
+  if (!result || typeof result !== 'object' || result.isError === true) return false
+  const candidates = [result.structured, result.value, result.output]
+  const content = Array.isArray(result.content) ? result.content : []
+  for (const block of content) {
+    if (!block || typeof block !== 'object') continue
+    if (typeof block.text === 'string' && block.text.trim() !== '') {
+      try {
+        candidates.push(JSON.parse(block.text))
+      } catch {
+        // 不是 JSON 就没什么可读的
+      }
+    }
+    if (block.json !== undefined) candidates.push(block.json)
+  }
+  for (const candidate of candidates) {
+    if (candidate && typeof candidate === 'object' && candidate.ok === true) return true
+  }
+  return false
+}
+
 function loadConfigSchema () {
   try {
     // Kept dynamic on purpose: a static import would make the whole plugin fail
@@ -139,7 +191,7 @@ function loadConfigSchema () {
       ),
       mode: z.union([z.const('enforce'), z.const('warn')]).default('enforce').volatile()
         .description(
-          '工作模式: enforce 拒绝不合规的派发；warn 只记账不拒绝（用于观察）。要彻底停用请用插件列表里的开关。',
+          '工作模式: enforce 拒绝不合规的派发；warn 只记账不拒绝（用于观察）。',
         ),
       defaultDispatchOn: z.boolean().default(DEFAULTS.defaultDispatchOn).volatile().description(
         '新会话的派发开关初值 / Initial dispatch switch for a conversation with no choice of its own.',
@@ -182,8 +234,17 @@ function loadConfigSchema () {
       resumeInterrupted: z.boolean().default(DEFAULTS.resumeInterrupted).volatile().description(
         '子代理中断后先救它 / When a subagent stops on an error, message it to carry on instead of taking the work back. 关掉则由主对话接手剩余工作。',
       ),
+      deliverGate: z.boolean().default(DEFAULTS.deliverGate).volatile().description(
+        '没干完不许收尾 / Refuse to close the turn while the requirement list still has open items. 打开后模型想说「都做完了」时会被顶回去再跑一步，直到清单清空。子代理还在跑不拦——结束这一轮就是等它，宿主会把结果作为新消息送进来。关掉等于不拦。',
+      ),
+      pollGuard: z.boolean().default(DEFAULTS.pollGuard).volatile().description(
+        '不许轮询子代理状态 / Block wait_agent and list_agents while a subagent is still running. 打开后等子代理时反复查状态会被拒（错误码 TEAM_POLL_BLOCKED）：等它结束是被动的，它的结果会自己送进来，反复查只会一次次超时烧钱。没有子代理在跑时照常放行。',
+      ),
       preflightCheck: z.boolean().default(DEFAULTS.preflightCheck).volatile().description(
         '派发前先检查 / Read the task back and recheck it before a dispatch. 打开后 spawn 前必须先 team_task_get 把任务读回来，四项全过才放行：任务还开着、write_scopes 写了、description 写清了验收标准、blocked_by 为空。关掉等于不检查，直接派。',
+      ),
+      requirementGate: z.boolean().default(DEFAULTS.requirementGate).volatile().description(
+        '先梳理需求再开工 / Block team_task_create and spawn until the requirement list has been written once with team_requirement action=sync. 打开后没写过清单就建任务或派发会被拒，错误码 TEAM_REQUIREMENTS_REQUIRED；关掉等于不拦。',
       ),
       // ---- group 3: files and ledger -----------------------------------
       rosterPath: z.string().default(DEFAULT_ROSTER).volatile().description('花名册路径 / Roster path.'),
@@ -205,8 +266,30 @@ function loadConfigSchema () {
       showCompletedInPanel: z.boolean().default(DEFAULTS.showCompletedInPanel).volatile().description(
         '面板里显示已完成任务 / Keep completed rows visible in the subagent list (greyed out at the bottom).',
       ),
+      showIdleSubagents: z.boolean().default(DEFAULTS.showIdleSubagents).volatile().description(
+        '子代理表显示未运行的 / List every subagent, including the ones that already settled. 关着只列在跑的。',
+      ),
       purgeArchive: z.boolean().default(DEFAULTS.purgeArchive).volatile().description(
         '删前留档 / Write the full task record to the ledger before it is deleted, so the audit trail survives.',
+      ),
+      // ---- group 5: 用户要求清单 ----------------------------------------
+      requirementTracking: z.boolean().default(DEFAULTS.requirementTracking).volatile().description(
+        '记用户要求清单 / Track what the user asked for across the conversation. 打开才会读写清单、才会往 prompt 里注入。',
+      ),
+      requirementNudge: z.boolean().default(DEFAULTS.requirementNudge).volatile().description(
+        '清单没做完时每轮提醒 / Remind once per turn while the list still has open items. 关掉只是不催，清单照样注入。',
+      ),
+      autoPurgeRequirements: z.boolean().default(DEFAULTS.autoPurgeRequirements).volatile().description(
+        '自动清理已做完的需求 / Drop finished requirements from the list. 关掉就一直留着，只能手动删。',
+      ),
+      requirementPurgeTiming: z.string().default(DEFAULTS.requirementPurgeTiming).volatile().description(
+        '需求清单清理时机 / When to purge: off 不清理；next-turn 下一轮开始时清；immediate 做完那一步立刻清。',
+      ),
+      showCompletedRequirements: z.boolean().default(DEFAULTS.showCompletedRequirements).volatile().description(
+        '面板里显示已做完的需求 / Keep done items visible in the panel. 关掉只显示没做完的。',
+      ),
+      requirementDir: z.string().default(DEFAULT_REQUIREMENTS).volatile().description(
+        '需求清单目录 / Where the per-session requirement files live.',
       ),
     })
   } catch {
@@ -284,6 +367,29 @@ function resumeText (entry) {
 }
 
 /**
+ * 「面板上还在转，其实已经停了」那一条。
+ *
+ * 这不是中断救援，救援是 `subagent/end` 报上来的，有 stopReason 可说。
+ * 这一条说的是另一种情况：run-end 事件根本没送到，或者送了但被别的路径吞了，
+ * 于是面板还挂着「运行中」，而宿主那边这个子代理早就不是 running 了。
+ * 主对话看不到这个差异——它能看到的只有面板，而面板正是错的那一方。
+ *
+ * 所以话得说死：去核实，别接着等。真活着就继续等，死了就走救援或者接手。
+ *
+ * @param {{id: string, label: string, activity: string}[]} stale - 核对出来的子代理。
+ * @returns {string}
+ */
+function staleText (stale) {
+  const who = stale.map((entry) => {
+    const id = String(entry && entry.id !== undefined ? entry.id : '')
+    const label = entry && typeof entry.label === 'string' && entry.label !== '' ? entry.label : ''
+    return label !== '' && label !== id ? `${label}（${id}）` : id
+  }).filter((name) => name !== '').join('、')
+  if (who === '') return ''
+  return `面板上还挂着「运行中」的子代理 ${who}，宿主报的活动状态已经不是 running 了——它很可能已经停了，只是结束事件没送到主对话。先核实：list_agents 看一遍，还活着就继续等它；真停了就按中断处理，send_message 带上「上次之后发生了什么 / 卡在哪 / 下一步做什么」把它救回来，救不回来再由你接手。别对着一个已经死掉的队友空等。`
+}
+
+/**
  * 一条用户消息的稳定指纹。
  *
  * 「用户插话了」原来靠 turn 变了来判，可宿主的 payload.turn 会在上下文压缩后
@@ -330,7 +436,7 @@ function userSigOf (messages) {
  * @param {boolean} dispatch - whether this conversation's dispatch switch is on.
  * @returns {object} a frozen notice message.
  */
-function presenceNotice (live, mode, dispatch = true, why = 'turn') {
+function presenceNotice (live, mode, dispatch = true, why = 'turn', book = undefined) {
   const modeText = mode === 'A'
     ? '模式 A（能派都派，主代理只拆解判定汇总）'
     : mode === 'B'
@@ -365,6 +471,15 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn') {
   }
   const opening = OPENING[why] ?? OPENING.turn
   const body = `当前生效：${modeText}、${reuse}、${redispatch}、${resume}、${naming}、${cap}。`
+  // 需求清单走系统提示，UI 上看不见。可见回执不带一句，用户就只能看见调度规矩，
+  // 然后以为清单没注入。只列前三条，多的指向 list，别把回执撑长。
+  // 关掉跟踪时调用点传的是 undefined，这里自然读成空清单，不用再判一次开关。
+  // 只数真需求。清单里剩下的全是方向/说明/约束时，说「还差 3 条没做完」是假话——
+  // 那几条没有可执行的动作，做不完也不该挡交付。
+  const open = openNeeds(book)
+  const reqLine = open.length === 0
+    ? ''
+    : `需求清单：还差 ${open.length} 条没做完（${open.slice(0, 3).map((it) => it.id).join(' / ')}），完整清单在系统提示里，用 team_requirement action=list 看全。`
   const gates = '四条硬门槛：spawn 前必须先 team_task_create；create 必须带 write_scopes；claim 必须带 expected_revision；complete 之后必须 delete。'
   // A report coming back is the one trigger where the reader is about to act,
   // so this branch says what to do next instead of only what is configured.
@@ -373,13 +488,19 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn') {
   const afterReply = why === 'reply' && live.redispatchNudge !== false
     ? '现在做三件事，同一步做完：①判定这个结果——通过 / 不通过 / 需要补证；②重新差分手里剩下的活，哪些因为这条结果可以开工了、哪些还挡着；③立刻派出新一批能并行的（team_task_create + subagent），别攒着等全部回齐。剩下的事全是同一条依赖链、或者要改同一批文件、或者共用同一个外部状态，才不用再派——说不出属于哪一种，就是该派没派。'
     : ''
+  // 插话之后补一句：光说「协议重装了」模型不知道该干什么。只有插话这一路有，
+  // 而且闸门关掉时不能说——那时写了也不拦，这句话就成了假承诺。
+  // 这是聊天里的通知，不是协议段，不受那段的行数预算约束。
+  const afterUser = why === 'user' && live.requirementGate !== false
+    ? '你插了话，这次的新要求先用 team_requirement action=add 写进清单，写完再动手；不写的话 team_task_create 和 subagent 都会被拒。'
+    : ''
   // `OPENING.close` was dead for the same reason `HEAD.close` was: the ternary
   // below replaces the whole body when dispatch is off, so the one reason that
   // can only happen while off never got to say what just happened. It read
   // "not injected" right after the user turned injection off themselves.
   const offText = `调度协议本会话未注入（${TAG}）：派发开关关着，协议段按空串装配，不进提示词。三条催办（催收 / 连续派发 / 催删）也一并停用。打开派发后，下一次请求就会注入。`
   const text = dispatch
-    ? [opening, body, afterReply, gates].join('')
+    ? [opening, body, reqLine, afterUser, afterReply, gates].join('')
     : why === 'close'
       ? OPENING.close + offText
       : offText
@@ -396,8 +517,10 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn') {
   // whenever dispatch is false, so the one reason that only happens while off
   // never got to name itself. Off for a different reason (a fresh conversation
   // that started off) still reads as plain "not injected".
+  // 折行只显示这一段，需求条数不写进来，用户不展开就还是看不见。
+  const reqTail = open.length === 0 ? '' : `需求还差 ${open.length} 条 · `
   const summary = dispatch
-    ? `${HEAD[why] ?? HEAD.turn} · ${tail}`
+    ? `${HEAD[why] ?? HEAD.turn} · ${reqTail}${tail}`
     : why === 'close'
       ? `${HEAD.close} · 本会话派发关着`
       : '调度协议未注入 · 本会话派发关着'
@@ -465,6 +588,58 @@ export function apply (ctx, rawConfig) {
     path: () => cfgFor().rosterPath,
     backupDir: () => cfgFor().rosterBackupDir,
   })
+
+  // 两份清单，同一套读写：用户说的那份（req-）和模型自己梳理的那份（note-）。
+  // 分开存是需求本身：用户的原话一旦被模型的复述混进去，就分不清哪句能当真了。
+  const bookStore = (fileName) => ({
+    read: (sessionId) => {
+      try {
+        const file = fileName(cfgForAgent({ session: sessionId }).requirementDir, sessionId)
+        if (!existsSync(file)) return emptyBook()
+        return parseBook(readFileSync(file, 'utf8'))
+      } catch {
+        return emptyBook()
+      }
+    },
+    write: (sessionId, book) => {
+      const file = fileName(cfgForAgent({ session: sessionId }).requirementDir, sessionId)
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, encodeBook(book))
+      return book
+    },
+  })
+
+  const requirements = bookStore(requirementPath)
+  const notes = bookStore(notesPath)
+
+  // done 条目的自动清理。跟任务板那套 autoPurgeCompleted + purgeTiming 是同一个
+  // 语义，只是对象换成了需求清单：autoPurgeRequirements 是总开关，
+  // requirementPurgeTiming 决定什么时候动手。
+  //   at='done'  刚把某条标成 done —— immediate 在这里动手
+  //   at='other' 其它任意 team_requirement 调用 —— next-turn 在这里补做
+  //   at='turn'  新的一轮开始 —— next-turn 也在这里补做
+  // off 和总开关关闭都是什么都不做，但两个键各管各的，不是一个替另一个。
+  const purgeDoneRequirements = (sessionId, live, at) => {
+    if (!live.autoPurgeRequirements) return []
+    const timing = live.requirementPurgeTiming
+    if (timing === 'off') return []
+    if (timing === 'immediate' && at !== 'done') return []
+    if (timing === 'next-turn' && at === 'done') return []
+    try {
+      const removed = []
+      for (const [store, name] of [[requirements, 'requirements'], [notes, 'notes']]) {
+        const { book, removed: gone } = removeDoneRequirements(store.read(sessionId))
+        if (gone.length === 0) continue
+        store.write(sessionId, book)
+        removed.push(...gone.map((id) => `${name}:${id}`))
+      }
+      return removed
+    } catch (error) {
+      // 清不掉就当没清，绝不连累调用它的那一步
+      ctx.logger?.warn?.('%s requirement purge skipped: %s', TAG, String(error?.message ?? error))
+      return []
+    }
+  }
 
   // Which session last received a spawn result, so "redispatch" can fire once.
   const spawnResultTurn = new Map()
@@ -625,6 +800,48 @@ export function apply (ctx, rawConfig) {
   }
 
   /**
+   * 主对话刚换了模型：现在就把树上的子代理全部切过去（req-156）。
+   *
+   * 另外两条路都不够快。`alignSelfRoute` 要等子代理自己下一次 pre-step，
+   * 而一个闲着的子代理根本没有下一步；`alignRoute` 只在派活那次调用里跑，
+   * 等用户再次派活时它已经被旧模型带着跑了一轮——旧模型下线的场景里，
+   * 那一轮就是失败的第一次。
+   *
+   * `request/header` 且 `reason === 'change'` 是宿主唯一一次明说「路由变了」。
+   * 只有主对话自己会走到这里，子代理的 header 也会来，所以先用
+   * `parentSessionOf` 把自己排除掉：子代理换模型不该反推给整棵树。
+   *
+   * 一个都切不动的常见原因是子代理已经被回收（session 还在，Agent 没了）。
+   * 那不是错误，静默跳过即可——真出错的时候 `applyRoute` 自己会记账。
+   */
+  const followMainRouteNow = async (session, snap, key) => {
+    try {
+      if (parentSessionOf({ session }) !== undefined) return
+      // 同一个形状，跟这个处理器上面算 key 的那行保持一致。
+      const sessionId = sessionKey({ session })
+      if (sessionId === '__global__') return
+      const root = ctx.get('agents')?.get(sessionId)
+      if (!root || typeof root !== 'object' || !root.model) return
+      const to = mainRouteOf(root)
+      if (to === undefined) return
+      const subagents = ctx.get('subagents')
+      if (!subagents || typeof subagents.listDescendants !== 'function') return
+      const rows = await subagents.listDescendants(root.id, undefined)
+      if (!Array.isArray(rows)) return
+      const base = { session: key, turn: snap.turn }
+      for (const row of rows) {
+        if (!row || row.kind !== 'child') continue
+        const child = ctx.get('agents')?.get(row.id)
+        // 闲着的子代理也切：它下一步不该因为旧模型下线而失败。
+        if (!child || typeof child !== 'object' || !child.model) continue
+        applyRoute(child, to, base, childLabelOf(row.id) || String(row.id), 'model-change')
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('%s model-change follow skipped: %s', TAG, String(error?.message ?? error))
+    }
+  }
+
+  /**
    * Push the main conversation's route onto an agent that already exists.
    *
    * @param {object} exec - the tool execution.
@@ -711,13 +928,26 @@ export function apply (ctx, rawConfig) {
             if (!dispatchOn(rawConfig, switchKeyOf(scope))) return ''
             const live = cfgForAgent(scope)
             if (!live.enabled) return ''
+            // 子代理只要角色和边界，不要派发纪律。派发纪律整套是主代理的职责
+            // 描述，塞给子代理就会把「去建任务、去派活」变成它的任务——上一版
+            // 真的在子代理会话里催过「连续派发·第 N 步还没派发」。
+            if (parentSessionOf(scope) !== undefined) return subagentSection()
+            // 关掉跟踪就整段不注入；开着才按当前会话读那两份清单。
+            const book = live.requirementTracking === false ? undefined : requirements.read(sessionKey(scope))
+            const own = live.requirementTracking === false ? undefined : notes.read(sessionKey(scope))
             return buildProtocolText({
               reusePolicy: live.reusePolicy,
               resume: live.resumeInterrupted,
               preflightCheck: live.preflightCheck,
+              requirementGate: live.requirementGate,
+              deliverGate: live.deliverGate !== false,
+              pollGuard: live.pollGuard !== false,
               litterNudges: live.litterNudges,
               purgeNudges: live.autoPurgeCompleted !== false && live.purgeTiming !== 'off',
               maxBlockedPerTurn: live.maxBlockedPerTurn,
+              requirements: book,
+              notesBook: own && encodeBook(own),
+              requirementNudge: live.requirementNudge !== false,
             }) + buildDispatchAddendum({
               goalMode: live.subagentGoalMode,
               meaningfulSubject: live.meaningfulSubject,
@@ -749,6 +979,8 @@ export function apply (ctx, rawConfig) {
         ledger: (entry, cfg) => ledger({ ...entry, mode: cfg.mode }),
         cfgFor,
         sessionKey,
+        requirements,
+        notes,
       })
       for (const definition of definitions) {
         child.effect(() => child.tools.register(definition), `team-dispatch: ${definition.name}`)
@@ -797,6 +1029,81 @@ export function apply (ctx, rawConfig) {
   }
 
   // ---------------------------------------------------------------------
+  // 需求清单的只读通道。跟花名册那条同一个形状：GET + query 取会话 id，
+  // 缺了就是 400。读的是同一份文件，所以面板看到的和注入的是同一张清单。
+  // ---------------------------------------------------------------------
+  try {
+    ctx.inject(['connection'], (child) => {
+      child.effect(() => child.connection.fetch.register({
+        path: REQUIREMENTS_ROUTE,
+        // POST 只干一件事：把一条挪上或挪下，顺序就是优先级（req-182）。
+        // 不加单独的 priority 字段——数组顺序已经是注入时用的顺序，两套
+        // 顺序并存迟早对不上。
+        methods: ['GET', 'POST'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          try {
+            if (request.method === 'POST') {
+              const payload = await request.json()
+              const sessionId = typeof payload?.session === 'string' ? payload.session : ''
+              const id = typeof payload?.id === 'string' ? payload.id : ''
+              if (sessionId === '' || id === '') {
+                return Response.json({ ok: false, error: 'session-and-id-required' }, { status: 400 })
+              }
+              const store = payload?.list === 'notes' ? notes : requirements
+              // neighbor 是面板上看得见的隔壁那条。用户清单只画 need，
+              // 中间夹的约束/方向不显示，按数组相邻位置换会换到看不见的行（req-193）。
+              const neighbor = typeof payload?.neighbor === 'string' ? payload.neighbor : ''
+              const moved = moveRequirement(store.read(sessionId), id, payload?.direction, neighbor)
+              if (moved.error !== undefined) {
+                return Response.json({ ok: false, error: moved.error }, { status: 400 })
+              }
+              store.write(sessionId, moved.book)
+              return Response.json({
+                ok: true,
+                list: payload?.list === 'notes' ? 'notes' : 'user',
+                items: moved.book.items.filter((item) => item.scope !== 'skip').map((item) => ({
+                  id: item.id,
+                  text: item.text,
+                  status: item.status,
+                  kind: item.kind,
+                  ts: item.ts,
+                })),
+              })
+            }
+            const sessionId = new URL(request.url).searchParams.get('session') ?? ''
+            if (sessionId === '') {
+              return Response.json({ ok: false, error: 'session-required' }, { status: 400 })
+            }
+            // 两本账走同一条路由，靠 list 参数分：同一个面板要并排显示两份，
+            // 开两条路由只会让前端多写一遍同样的解析。
+            const which = new URL(request.url).searchParams.get('list') === 'notes' ? 'notes' : 'user'
+            const book = which === 'notes' ? notes.read(sessionId) : requirements.read(sessionId)
+            return Response.json({
+              ok: true,
+              list: which,
+              stats: requirementStats(book),
+              // 跳过标记不进面板：它们不是清单的一部分，只是「判过」的凭据。
+              items: book.items.filter((item) => item.scope !== 'skip').map((item) => ({
+                id: item.id,
+                text: item.text,
+                status: item.status,
+                kind: item.kind,
+                ts: item.ts,
+              })),
+            })
+          } catch (error) {
+            return Response.json({ ok: false, error: String(error?.message ?? error) }, { status: 500 })
+          }
+        },
+      }), 'team-dispatch: requirements route')
+      ctx.logger?.info?.('%s requirements route registered at %s', TAG, REQUIREMENTS_ROUTE)
+    })
+  } catch (error) {
+    ctx.logger?.warn?.('%s requirements route not registered: %s', TAG, String(error?.message ?? error))
+  }
+
+  // ---------------------------------------------------------------------
   // Gate hook: the one place a tool call can be refused.
   // ---------------------------------------------------------------------
   ctx.on('tools/pre-execute', async (exec, next) => {
@@ -823,6 +1130,34 @@ export function apply (ctx, rawConfig) {
       // resumed session the first thing the model may do is spawn, and denying
       // it for "no task record" when the log has one would be a false refusal.
       replaySession(snap, exec?.agent?.session)
+
+      // Polling a running teammate gets refused here rather than discouraged in
+      // the prompt. A role=user reminder can be read and then overridden by the
+      // next step's own reasoning; a denial cannot. `wait_agent` in particular
+      // blocks until the child reports, so a loop of it burns a whole request
+      // per check to learn nothing — the result arrives by itself either way.
+      if (live.pollGuard !== false) {
+        // 只在这一类调用上核对死活：别的工具不受这张表影响，为它们多读一次
+        // 子代理名单是纯浪费。核对过的表才是真的，否则拒绝的就是一个死掉的队友。
+        if (POLL_TOOLS.has(tool)) await reconcileChildren(exec?.agent, snap, key)
+        const poll = decidePoll({ tool, snap })
+        if (poll.kind === 'deny') {
+          if (live.mode === 'warn') {
+            ledger({
+              session: key, turn: snap.turn, step: exec?.step, event: 'deny', mode: 'warn',
+              tool, taskBoard: taskStats(snap).created, code: CODE.POLL_BLOCKED,
+              reason: runningChildren(snap).join(','),
+            })
+          } else {
+            ledger({
+              session: key, turn: snap.turn, step: exec?.step, event: 'deny',
+              tool, taskBoard: taskStats(snap).created, code: CODE.POLL_BLOCKED,
+              reason: runningChildren(snap).join(','),
+            })
+            return { kind: 'deny', reason: poll.reason, info: poll.info }
+          }
+        }
+      }
 
       // Reuse is the case `followMainModel` exists for: an agent that already
       // exists keeps the route it was created with, so the alignment has to be
@@ -852,6 +1187,9 @@ export function apply (ctx, rawConfig) {
         const reuseCandidates = live.reusePolicy === 'new' || spawnText === ''
           ? []
           : roster.match(spawnText, 5).records
+        // 需求清单写过没有，读磁盘算。只认内存戳的话，snapshot 被淘汰或换进程
+        // （headless 每轮新进程）都会重新拦一次，「一个会话只拦一次」就废了。
+        const seededNow = snap.requirementSeeded === true || requirementStats(requirements.read(key)).recorded > 0
         const decision = decideSpawn({
           snap,
           cfg: live,
@@ -859,11 +1197,15 @@ export function apply (ctx, rawConfig) {
           owner: typeof args.name === 'string' ? args.name : undefined,
           boardAvailable,
           roster: reuseCandidates,
+          requirementSeeded: seededNow,
         })
         // Only a call that actually went out counts as a dispatch. A denied one
         // did not put anyone to work, and counting it would suppress the
         // "tasks left open" reminder for the rest of the turn.
         if (decision.kind !== 'deny') snap.lastSpawnTurn = snap.turn
+        // 第二道复用闸门（看过花名册却还是新开）只拦一次，拦过就记戳，
+        // 不然模型写完理由再派还是被拦，那是在逼它永远不能新开。
+        if (decision.kind === 'deny' && decision.forced === true) noteReuseForced(snap)
         if (decision.kind === 'deny') {
           // `warn` mode never blocks: it records what would have been refused,
           // which is how the user measures the rule before trusting it.
@@ -891,7 +1233,19 @@ export function apply (ctx, rawConfig) {
       }
 
       if (tool === BOARD_CREATE) {
-        const decision = decideTaskCreate({ args })
+        // 板子可用性在这里自己算一遍：spawn 分支那个变量出不了那个作用域，
+        // 而且建任务这条路径本来就在板子上，判据是同一个。
+        const createAdmission = toolAdmitted(exec, BOARD_CREATE)
+        const createBoardAvailable = !snap.boardMissing && !(createAdmission.known && !createAdmission.admitted)
+        // 跟 spawn 那条同源：磁盘上清单有内容就算梳理过，不必等内存戳。
+        const createSeeded = snap.requirementSeeded === true || requirementStats(requirements.read(key)).recorded > 0
+        const decision = decideTaskCreate({
+          args,
+          snap,
+          cfg: live,
+          boardAvailable: createBoardAvailable,
+          requirementSeeded: createSeeded,
+        })
         if (decision.kind === 'deny') {
           if (live.mode === 'warn') {
             ledger({
@@ -900,6 +1254,9 @@ export function apply (ctx, rawConfig) {
             })
             return next()
           }
+          // 跟 spawn 那条路径同一套计数，否则 maxBlockedPerTurn 对建任务失效。
+          snap.denied += 1
+          snap.deniedInTurn += 1
           ledger({
             session: key, turn: snap.turn, step: exec?.step, event: 'deny',
             tool, taskBoard: taskStats(snap).created, code: decision.info.code, reason: decision.reason,
@@ -979,6 +1336,39 @@ export function apply (ctx, rawConfig) {
           ok: problems.length === 0,
           problems: problems.length,
         })
+      }
+
+      // 需求清单写过一次就够。add 和 sync 都算：sync 是一次性梳理，
+      // add 是中途补一条，两者都证明「模型真的把要求写下来了」。
+      // list / done / reopen / delete 不算——那些没写新要求。
+      if (tool === TOOL_NAMES.REQUIREMENT) {
+        const action = readArguments(exec).action
+        // 工具层直接返回裸 {ok:true}，requirementWritten 只认宿主包装过的形状，
+        // 所以这里补一条兜底，否则 add 成功了戳也清不掉。
+        const wrote = requirementWritten(result) ||
+          (result !== null && typeof result === 'object' && result.isError !== true && result.ok === true)
+        if ((action === 'add' || action === 'sync') && wrote) {
+          noteRequirementSeeded(snap)
+          // 插话之后补上清单了，那道闸门就该放过。done/list/reopen/delete 不清——
+          // 那些没写新要求。
+          snap.requirementPending = false
+          ledger({
+            session: key, turn: snap.turn, event: 'requirement_seeded',
+            tool, taskBoard: taskStats(snap).created, reason: action,
+          })
+        }
+        // done 那一刻清（immediate），或者这一次别的 action 顺手清上一次留下的
+        // （next-turn）。失败的那次调用不清，清单可能根本没变。
+        if (wrote) {
+          const removed = purgeDoneRequirements(key, live, action === 'done' ? 'done' : 'other')
+          if (removed.length > 0) {
+            ledger({
+              session: key, turn: snap.turn, event: 'requirement_purged',
+              tool, taskBoard: taskStats(snap).created, reason: live.requirementPurgeTiming,
+              removed: removed.join(','),
+            })
+          }
+        }
       }
 
       if (tool === BOARD_CREATE) {
@@ -1071,7 +1461,7 @@ export function apply (ctx, rawConfig) {
   // only while the session's Team mode is on, and the toggle is a session event,
   // so this is the only place that can learn "the board is off" before a call.
   // ---------------------------------------------------------------------
-  ctx.on('session/event', (session, event) => {
+  ctx.on('session/event', async (session, event) => {
     try {
       const key = sessionKey({ session })
       if (!dispatchOn(rawConfig, switchKeyOf({ session }))) return
@@ -1082,6 +1472,10 @@ export function apply (ctx, rawConfig) {
       // `team/mode` is the only reliable "board tools exist" signal; it is also
       // what the replay reads, so live and replayed state agree.
       applyTeamEvent(snap, event)
+      // 主对话换了模型：这一刻就把树上的子代理切过去（req-156）。
+      if (event.type === 'request/header' && event.data && event.data.reason === 'change') {
+        await followMainRouteNow(session, snap, key)
+      }
     } catch {
       // An observer must never break the session it observes.
     }
@@ -1099,6 +1493,84 @@ export function apply (ctx, rawConfig) {
     return ''
   }
 
+  /**
+   * 在任何一个闸门读 `runningChildren` 之前，先把它跟宿主对齐一次（req-154）。
+   *
+   * 三个闸门（收尾、轮询、催派）判「有没有队友在跑」都读这张事件累计表。
+   * 表本身没问题，问题是它只能靠 `subagent/end` 收缩：事件丢了、run 被外部
+   * 掐了、进程重启了，表上那个名字就一直在。用户看到的正是这一面——队友早
+   * 就死了，主对话还在等，一轮一轮被顶回去。
+   *
+   * 所以读之前先问宿主。这里只是把 `checkChildLiveness` 包一层「绝不抛」，
+   * 因为它现在跑在三条闸门的必经路径上，一次读名单失败不能把闸门带崩。
+   */
+  const reconcileChildren = async (agent, snap, key) => {
+    try {
+      await checkChildLiveness(agent, snap, key)
+    } catch (error) {
+      ctx.logger?.warn?.('%s liveness reconcile skipped: %s', TAG, String(error?.message ?? error))
+    }
+  }
+
+  /**
+   * 问宿主：我以为还在跑的那些子代理，现在到底是什么状态。
+   *
+   * 判死活只能看宿主给的活动状态，不能看我们自己那张表。`runningChildren`
+   * 是 `subagent/start` / `subagent/end` 两个事件累出来的，事件漏了、进程重启
+   * 了、run 被外部掐掉了，它都还挂着「运行中」——面板读的是同一批事件的投影，
+   * 于是两边一起错，主对话就一直等一个已经不存在的队友。
+   *
+   * 名单读失败时什么都不说。把一次读失败当成「它死了」，会把还活着的队友
+   * 误判成僵死，那种误报比不报更贵。
+   *
+   * @param {object} agent - 主对话的 Agent。
+   * @param {object} snap - 该会话的快照。
+   * @param {string} key - 会话 key。
+   */
+  const checkChildLiveness = async (agent, snap, key) => {
+    const subagents = ctx.get('subagents')
+    if (!subagents || typeof subagents.listDescendants !== 'function') return
+    const rootId = typeof agent?.id === 'string' ? agent.id : ''
+    if (rootId === '') return
+    const tracked = snap.runningChildren instanceof Map ? [...snap.runningChildren.keys()] : []
+    if (tracked.length === 0) return
+    let rows
+    try {
+      rows = await subagents.listDescendants(rootId, undefined)
+    } catch (error) {
+      ctx.logger?.warn?.('%s liveness check skipped: %s', TAG, String(error?.message ?? error))
+      return
+    }
+    if (!Array.isArray(rows)) return
+    // 「拿名单判死活」的规矩全在 applyChildActivity 里，能单独测。
+    applyChildActivity(snap, rows, childLabelOf)
+  }
+
+  // ---------------------------------------------------------------------
+  // Running children. `subagent/end` was already here for the rescue note; the
+  // pair is what makes "is anyone still running" a fact instead of a guess.
+  //
+  // Only a real activation counts. `subagent/start` also fires for diagnostic
+  // children, and those are host bookkeeping, not work the lead is waiting on —
+  // counting them would block a turn that has nothing outstanding.
+  // ---------------------------------------------------------------------
+  ctx.on('subagent/start', (info) => {
+    try {
+      if (!info || typeof info.id !== 'string' || info.id === '') return
+      const parentId = typeof info.parentSessionId === 'string' ? info.parentSessionId : ''
+      if (parentId === '') return
+      const key = sessionKey({ session: parentId })
+      if (!dispatchOn(rawConfig, switchKeyOf({ session: parentId }))) return
+      const live = cfgForAgent({ session: parentId })
+      if (!live.enabled) return
+      // Tracked even when the gate is off: the list is a fact about the session,
+      // and a user who turns the gate on mid-turn should not see it start empty.
+      noteChildStart(store.snapshotFor(key), info.id, childLabelOf(info.id))
+    } catch (error) {
+      ctx.logger?.warn?.('%s run-start hook skipped: %s', TAG, String(error?.message ?? error))
+    }
+  })
+
   // ---------------------------------------------------------------------
   // Interrupted children. `resumeInterrupted` used to be advice in the prompt,
   // and advice is exactly what a model skips when it is already deep in a task.
@@ -1115,6 +1587,14 @@ export function apply (ctx, rawConfig) {
       const parentId = typeof info.parentSessionId === 'string' ? info.parentSessionId : ''
       if (parentId === '') return
       const key = sessionKey({ session: parentId })
+      // The teammate is done; it stops counting as running whatever the reason,
+      // and whether or not this conversation has the gate switched on. Clearing
+      // it inside the gated path below would leave a dead child listed as running
+      // forever the moment someone toggles a setting mid-turn.
+      noteChildEnd(store.snapshotFor(key), info.id)
+      // A real run-end is the authoritative "it stopped" and the rescue note
+      // already covers it, so the stale marker has nothing left to say.
+      forgetStaleChild(store.snapshotFor(key), info.id)
       if (!dispatchOn(rawConfig, switchKeyOf({ session: parentId }))) return
       const live = cfgForAgent({ session: parentId })
       if (!live.enabled) return
@@ -1143,6 +1623,116 @@ export function apply (ctx, rawConfig) {
   })
 
   // ---------------------------------------------------------------------
+  // Delivery gate. Every other gate in this plugin guards a tool call; this one
+  // guards the end of the turn, which is the moment "I'm done" becomes a claim
+  // the user acts on.
+  //
+  // The host contract (dsh-agent-loop, `agent/turn-stopping`) is data-driven:
+  // the listener cannot return a verdict. It objects by calling
+  // `agent.steer(message)`, which puts a message in the next-step inbox; the
+  // loop then sees a non-empty inbox and runs another step instead of closing.
+  // So the block is real — the turn does not end — not a banner the model can
+  // scroll past.
+  //
+  // One fact blocks: the requirement list still has open rows.
+  //
+  // A running teammate used to block too, and the user asked for that to stop.
+  // In this host a subagent's result arrives as a message that opens a new turn,
+  // so ending the turn is precisely how you wait for it. Blocking the end left
+  // the lead nothing to do — it filled the forced steps with tool calls that
+  // changed nothing, which is token burn, not diligence. So: while a teammate
+  // runs, the lead may close the turn doing nothing at all. The "don't claim it's
+  // done" half of that signal is carried by the injected protocol text instead,
+  // which is read every turn rather than once at the moment of ending.
+  //
+  // This listener must never throw: `turn-stopping` is a serial event, and a
+  // rejected listener aborts the turn and records an error turn. A gate that
+  // breaks the session it guards is worse than no gate.
+  // ---------------------------------------------------------------------
+  ctx.on('agent/turn-stopping', async (payload) => {
+    try {
+      const agent = payload?.agent
+      if (!agent || typeof agent.steer !== 'function') return
+      // Only the lead closes a turn the user acts on. A subagent's own turn must
+      // be allowed to end: it has no children to wait for and no requirement
+      // list of its own, and steering it would keep it running forever.
+      if (parentSessionOf(agent) !== undefined) return
+      const live = cfgForAgent(agent)
+      if (!live.enabled || live.deliverGate === false) return
+      if (!dispatchOn(rawConfig, switchKeyOf(agent))) return
+
+      const key = sessionKey(agent)
+      const snap = store.snapshotFor(key)
+
+      // 收尾这一刻最重要的一次核对：这张表说「还有人在跑」就直接放行，
+      // 放行之后这一轮就结束了，没有第二次机会纠正。所以判之前先问宿主。
+      await reconcileChildren(agent, snap, key)
+
+      // 核对出来「以为在跑、其实已经停了」的队友，就在这一刻说出去。
+      //
+      // 从前只在 pre-step 播报，可收尾之后再没有 pre-step——这一轮结束了。
+      // 于是最该被看见的那一条（「你等的那个已经死了」）恰好永远发不出去，
+      // 用户看到的就是主对话对着一个死掉的队友一直等（req-154）。
+      // 播报完这一轮由模型自己接着走：救它，或者接手。
+      for (const entry of takeStaleChildren(snap)) {
+        const text = staleText([entry])
+        if (text === '') continue
+        agent.steer(createNoticeMessage(text, 'team-dispatch: stale child'))
+        ledger({
+          session: key, turn: snap.turn, event: 'stale-child',
+          tool: 'agent/turn-stopping', taskBoard: taskStats(snap).created,
+          reason: entry.id, activity: entry.activity,
+        })
+      }
+
+      const sessionId = typeof agent.id === 'string' ? agent.id : ''
+      let open = []
+      let own = []
+      let background = []
+      if (sessionId !== '' && live.requirementTracking) {
+        // 只数真需求（req-149）。约束和方向永远没有「做完」这一档，把它们算进
+        // 欠账，模型就只剩两条路：撒谎标 done，或者永远收不了尾。
+        // 它们该在过时的时候被删掉，不该在收尾时被催着「完成」。
+        const mine = requirements.read(sessionId)
+        const theirs = notes.read(sessionId)
+        open = openNeeds(mine).map(requirementRow).filter((row) => row !== '')
+        own = openNeeds(theirs).map(requirementRow).filter((row) => row !== '')
+        // 背景只在文案里提一句，不参与判定——它得让模型知道那几条别去动。
+        background = backgroundItems(mine, theirs).map(requirementRow).filter((row) => row !== '')
+      }
+
+      // 有子代理在跑：这一轮结束就是等它，不是最终回复，放行。
+      const waiting = runningChildren(snap)
+      const budget = deliverBudget(snap, live.maxBlockedPerTurn)
+      const decision = decideDeliver({
+        openRequirements: open,
+        openNotes: own,
+        running: waiting,
+        blocked: budget.spent,
+        cap: live.maxBlockedPerTurn,
+      })
+      if (!decision.block) return
+
+      noteDeliverBlocked(snap)
+      ledger({
+        session: key, turn: snap.turn, event: 'deliver',
+        reason: decision.reason, blocked: snap.deliverBlockedInTurn,
+      })
+      const text = deliverObjection({
+        openRequirements: open,
+        openNotes: own,
+        background,
+        blocked: snap.deliverBlockedInTurn,
+        cap: live.maxBlockedPerTurn,
+      })
+      agent.steer(createNoticeMessage(text, '这一轮还不能收'))
+    } catch (error) {
+      // Never let the gate take the turn down with it.
+      ctx.logger?.warn?.('%s deliver gate skipped: %s', TAG, String(error?.message ?? error))
+    }
+  })
+
+  // ---------------------------------------------------------------------
   // Step hook: advance the turn, and speak only when something is owed.
   // ---------------------------------------------------------------------
   ctx.on('agent/pre-step', async (payload, next) => {
@@ -1158,6 +1748,11 @@ export function apply (ctx, rawConfig) {
       // you are entitled to see it — being told it is off is information, not
       // noise. So the flag reaches the three reminder blocks, nothing else.
       const dispatch = dispatchOn(rawConfig, switchKeyOf(payload?.agent))
+      // 子代理没有任务板、没有团队，下面这一整串提醒（催派、催收、催删、
+      // 静止态起跑）对它全是误报——它收到「连续派发·第 N 步还没派发」只会
+      // 去找一个它根本没有的工具。所有派发类提醒一律只对主对话生效。
+      const isChild = parentSessionOf(payload?.agent) !== undefined
+      const dispatchMine = dispatch && !isChild
 
       const snap = store.snapshotFor(key)
       // A resumed session is a new process with an empty snapshot. Its own log
@@ -1176,6 +1771,16 @@ export function apply (ctx, rawConfig) {
       const turnNow = Number.isFinite(payload?.turn) ? payload.turn : countTurns(payload?.messages)
       enterTurn(snap, turnNow)
 
+      // next-turn 的时机就是这里：上一轮标完的 done 条目，这一轮开头收掉。
+      const removedAtTurn = purgeDoneRequirements(key, live, 'turn')
+      if (removedAtTurn.length > 0) {
+        ledger({
+          session: key, turn: snap.turn, event: 'requirement_purged',
+          tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
+          reason: live.requirementPurgeTiming, removed: removedAtTurn.join(','),
+        })
+      }
+
       // A subagent keeps the route it was created with, so a conversation that
       // switches models leaves every child it already has on the old one for
       // the rest of its life. This is the child's own step — the last moment
@@ -1189,9 +1794,52 @@ export function apply (ctx, rawConfig) {
 
       const notices = []
 
+      // 先问宿主「我以为还在跑的那些，现在到底怎么样」，再做任何用到这份名单
+      // 的判定（req-154）。顺序反了就成了用户报的那个：事件丢了、进程重启了、
+      // run 被外部掐掉了，`runningChildren` 还挂着，交付闸门拿着这张旧表一直
+      // 判「在等队友」，而真正能纠正它的那次核对排在所有判定后面——永远轮不到。
+      //
+      // 放在这里而不是更早：上面那些步骤（replay、对齐模型）不读这张表，
+      // 而 checkpoint 要用的 `payload.agent` 这一刻才齐。
+      // 只绑 dispatch，不绑 pollGuard：pollGuard 关掉的是「拒绝你去轮询」，
+      // 不是「别告诉你队友已经死了」。有人关了轮询保护，就该更能看到这条通知。
+      if (dispatch) {
+        await checkChildLiveness(payload?.agent, snap, key)
+      }
+      for (const entry of takeStaleChildren(snap)) {
+        const text = staleText([entry])
+        if (text === '') continue
+        notices.push(createNoticeMessage(text, 'team-dispatch: stale child'))
+        ledger({
+          session: key, turn: snap.turn, event: 'stale-child',
+          tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
+          reason: entry.id, activity: entry.activity,
+        })
+      }
+
+      // 静止态起跑：任务板上有派出去的活，却一个子代理都没在跑。
+      //
+      // 这条和上面那条 stale 是两件事。stale 是「我以为它在跑、宿主说它停了」，
+      // 前提是快照里还留着它；DSH 崩过一次之后快照是空的，什么都不知道，上面
+      // 那条永远不会触发——而用户看到的正是这一幕：板上全是进行中，人一个都没了。
+      // 所以这里不看快照里的死活，只看「板上还有活 + 没人在跑」这个组合，把
+      // 「去读子代理真实状态」这个动作直接钉在下一步。
+      if (dispatchMine) {
+        const text = coldStartNudge({ snap })
+        if (text !== '') {
+          snap.coldNudgedTurn = snap.turn
+          notices.push(createNoticeMessage(text, 'team-dispatch: cold start'))
+          ledger({
+            session: key, turn: snap.turn, event: 'nudge',
+            tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
+            code: CODE.COLD_START, reason: `dispatched=${taskStats(snap).open} running=0`,
+          })
+        }
+      }
+
       // Gate 4: open tasks with nothing new dispatched. Capped at two per
       // session so it stays a correction, not background noise.
-      if (dispatch && live.litterNudges) {
+      if (dispatchMine && live.litterNudges) {
         const text = litterNudge({ snap })
         if (text !== '') {
           snap.litterNudges += 1
@@ -1219,7 +1867,7 @@ export function apply (ctx, rawConfig) {
       if (resultTurn !== undefined && resultTurn === snap.turn && snap.redispatchNudgedTurn !== snap.turn) {
         const justDispatched = snap.lastSpawnTurn === snap.turn
         const boardChanged = snap.lastBoardTurn === snap.turn
-        if (dispatch && live.redispatchNudge && !boardChanged && !justDispatched) {
+        if (dispatchMine && live.redispatchNudge && !boardChanged && !justDispatched) {
           snap.redispatchNudgedTurn = snap.turn
           notices.push(createNoticeMessage(redispatchNudge(), 'team-dispatch: redispatch after a teammate result'))
           ledger({
@@ -1233,7 +1881,7 @@ export function apply (ctx, rawConfig) {
       // Completed-but-still-on-the-board tasks. Runs after the litter reminder
       // on purpose: litter is about work not done, purge is about bookkeeping
       // after work is done, so if only one fits the reader needs the first.
-      const purge = dispatch ? purgeNudge({ snap, cfg: live }) : null
+      const purge = dispatchMine ? purgeNudge({ snap, cfg: live }) : null
       if (purge !== null && purge.text !== '') {
         snap.purgeNudgedTurn = snap.turn
         const nudged = snap.purgeNudged instanceof Map ? snap.purgeNudged : new Map()
@@ -1284,7 +1932,16 @@ export function apply (ctx, rawConfig) {
       // so — for this turn or the whole session — the reminder has nothing left to
       // ask for, and repeating it would train the model to ignore this line.
       const declared = snap.soloAck !== null && snap.soloAck !== undefined
-      if (dispatch && !declared && recheckAt >= RECHECK_STEP && recheckAt - lastRecheck >= RECHECK_STEP) {
+      // A child still running is the answer, not the silence this reminder was
+      // built for. Waiting on a teammate burns steps without dispatching, so the
+      // step counter alone reads exactly like a model doing the work itself —
+      // and telling that model to "go dispatch" is what turns a wait into a
+      // spin: it has nothing to dispatch until the result lands, so it calls
+      // team_serial_ack or something equally useless to satisfy the reminder.
+      // Do not advance recheckStep either: the clock should restart once the
+      // last child is gone, not count the waiting time against the next one.
+      const busy = runningChildren(snap).length > 0
+      if (dispatchMine && !declared && !busy && recheckAt >= RECHECK_STEP && recheckAt - lastRecheck >= RECHECK_STEP) {
         snap.recheckTurn = snap.turn
         snap.recheckStep = recheckAt
         const open = taskStats(snap).open
@@ -1306,9 +1963,12 @@ export function apply (ctx, rawConfig) {
 
       // A child that died is the one thing the parent cannot see: the run ended
       // outside its own turn, so nothing in the conversation says it stopped.
-      // Drained here rather than in the run-end hook because only a step can
-      // deliver a message. Placed after the three reminders above and before
-      // the receipt, so the ordering the panel relies on does not move.
+      // Only a step can deliver a message, so the notice goes out here.
+      //
+      // The liveness check itself moved up to the top of this hook (req-154):
+      // it has to run before anything reads `runningChildren`, because that
+      // table is exactly what is out of date when an end event never arrived.
+      // This block only drains the result.
       for (const entry of takeResumePending(snap)) {
         notices.push(createNoticeMessage(resumeText(entry), 'team-dispatch: resume interrupted child'))
       }
@@ -1350,7 +2010,10 @@ export function apply (ctx, rawConfig) {
       // 两条路都算插话：turn 动了（真插话的 messages 是上一步的批次，里面还没有
       // 刚打的那句），或者消息本身换了（turn 被宿主钉死时只剩这一条能走）。
       else if (snap.presenceTurn !== snap.turn || (userSig !== '' && userSig !== snap.presenceUserSig)) presenceWhy = 'user'
-      if (presenceWhy !== '') {
+      // 先抓下来再进下面：flipped 会把 presenceWhy 改写成 open/close，
+      // 直接判 presenceWhy === 'user' 会漏掉「插话同时开关了派发」那一路。
+      const userSpoke = presenceWhy === 'user'
+      if (presenceWhy !== '' && !isChild) {
         // The dispatch flip gets its own wording: it changes what the whole
         // paragraph means, and "协议已按新配置重新装配" reads as a tweak.
         const flipped = snap.presenceSettings !== '' && snap.presenceDispatch !== dispatch
@@ -1367,7 +2030,10 @@ export function apply (ctx, rawConfig) {
         // 当成「你插了话」再报一次。只有 user 和首轮 turn 写这一格。
         if (presenceWhy === 'turn' && snap.presenceUserSig === '') snap.presenceUserSig = userSig
         if (presenceWhy === 'user') snap.presenceUserSig = userSig
-        notices.push(presenceNotice(live, mode, dispatch, presenceWhy))
+        // 插话就把「这次的要求还没写」立起来。写成标记而不是当场读文件：
+        // 这一刻模型还没动手，清单里有没有新要求得等它自己写。
+        if (userSpoke) snap.requirementPending = true
+        notices.push(presenceNotice(live, mode, dispatch, presenceWhy, live.requirementTracking === false ? undefined : requirements.read(key)))
         ledger({
           session: key, turn: snap.turn, event: 'nudge',
           tool: 'agent/pre-step', taskBoard: taskStats(snap).created,

@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { preflightThisTurn, rosterMatchThisTurn, taskStats } from './state.js'
+import { dispatchedTasks, noteReuseForced, preflightThisTurn, reuseForcedThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -29,9 +29,39 @@ export function deny (code, reason) {
   return { kind: 'deny', reason, info: { code } }
 }
 
+/** 每轮最多拦几次。非数字就按 3 算，跟以前那行内联判断一个意思。 */
+function blockCap (cfg) {
+  return Number.isFinite(cfg.maxBlockedPerTurn) ? Math.max(0, Math.floor(cfg.maxBlockedPerTurn)) : 3
+}
+
+/**
+ * 记下「本会话已经写过需求清单」。
+ *
+ * 只是内存里的快路径。真判据在磁盘上（需求文件条数 > 0），因为 snapshot 会被
+ * MAX_SESSIONS 淘汰，headless 每轮还是新进程。这一格丢了不影响结论，只让下一次
+ * 调用多读一个文件。
+ *
+ * @param {object} snap - the session snapshot.
+ */
+export function noteRequirementSeeded (snap) {
+  if (!snap) return
+  snap.requirementSeeded = true
+  // 除了「写过」，还记「哪一轮写的」。两本账清空之后，光凭写过没有分不清
+  // 「这轮刚梳理过」和「上个月梳理过」——收尾后接着派活那种情况，清单是空的、
+  // 手上的活是真的，中间那句「你该写下来了」只有 turn 能判断（req-177）。
+  if (Number.isFinite(snap.turn)) snap.requirementSeededTurn = snap.turn
+}
+
 /** A non-blocking note the hook can either honour or drop. */
 export function note (kind, extra) {
   return { kind, ...extra }
+}
+
+// 内存戳和磁盘判据任一成立就算梳理过。磁盘那份由 index.js 读好传进来——
+// guard 保持纯函数，不碰文件系统。
+function seededAlready (snap, requirementSeeded) {
+  if (requirementSeeded === true) return true
+  return Boolean(snap && snap.requirementSeeded === true)
 }
 
 /**
@@ -49,9 +79,11 @@ export function note (kind, extra) {
  * @param {boolean} [input.boardAvailable] - whether the board tools exist in this step.
  * @param {Array<{name?: string, scope?: string}>} [input.roster] - 花名册里与本任务职责重叠的候选。
  *   不传就是没有候选，闸门永不触发——这是这一版接线前的默认行为。
+ * @param {boolean} [input.requirementSeeded] - 调用方从磁盘读出来的「清单已经写过」。
+ *   不传就只看内存戳，那是旧行为。
  * @returns {{kind: 'allow'|'deny'|'allow-over-cap', event: string, reason?: string, code?: string, info?: object}}
  */
-export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [] }) {
+export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [], requirementSeeded }) {
   if (!boardAvailable) {
     // Team mode is off: the four board tools are not registered at all. A gate
     // that demands one would be impossible to satisfy and would block every
@@ -63,8 +95,51 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       owner,
     }
   }
-  if (snap.soloAck) {
+  // Gate 1.5 — 需求清单先梳理。用户要的是「先把用户需求整理好放进清单再开始
+  // 下一步」，所以这里拦的是「本会话一次都没写过清单就派活」。
+  // 放在串行声明之前：声明串行也不是跳过梳理需求的理由。
+  // 「写过没有」认两处：内存戳，和调用方从需求文件读出来的条数。后者才是跨轮、
+  // 跨进程、snapshot 被淘汰之后都还成立的那一份——只有内存戳的时候，headless
+  // 每轮新进程都会重新拦一次。
+  // 上限照旧生效，拦满之后放行，否则一个不知道怎么建清单的模型会被彻底锁死。
+  if (cfg.requirementGate === true && !seededAlready(snap, requirementSeeded) && snap.deniedInTurn < blockCap(cfg)) {
     return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REQUIREMENTS_REQUIRED,
+      reason: [
+        `需求清单还是空的，${tool} 被拒绝。`,
+        '下一步：先用 team_requirement action=sync 把用户从头到尾提的要求一次性写进清单',
+        '（items 一条一行，已经做完的加 "[x] " 前缀）。写完这一次就放行这一道；',
+        '清单跟任务板是两件事：任务板记派出去的活，这里记用户说过的要求。',
+        '确实没有要记的（比如这次只是问一句、没有可执行的活），用 team_requirement action=add text="..." scope=skip 标一下',
+        '——它只记「看过、判定不用记」，不进上下文也不上面板，同样放行。',
+      ].join(''),
+      owner,
+    }
+  }
+  // Gate 1.6 — 插了话，但这次的新要求还没写进清单。上一道管「一条都没写过」，
+  // 写过之后就再不拦；用户中途补的要求就没人管了，所以单独一道。
+  // 复用 REQUIREMENTS_REQUIRED 而不新开码：对模型来说这是同一个动作
+  // （写清单），两种情况的差别只在措辞，新码会牵动 client 字典和既有断言。
+  // 判据是内存戳：插话是当轮的事实，跨进程没有意义。上限照旧，拦满就放行。
+  if (cfg.requirementGate === true && snap.requirementPending === true && snap.deniedInTurn < blockCap(cfg)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REQUIREMENTS_REQUIRED,
+      reason: [
+        `插话之后这次的新要求还没进清单，${tool} 被拒绝。`,
+        '下一步：用 team_requirement action=add 把刚说的这条加进去',
+        '（做完的加 "[x] " 前缀，例如 team_requirement action=add items=["修一下登录超时"]）。',
+        '写完这一次就放行。不写的话，team_task_create 和 subagent 都会被拒——',
+        '清单记用户说过的要求，任务板记派出去的活，两件事。',
+        '这次确实没什么可记的，就 team_requirement action=add text="..." scope=skip 标一下，同样放行。',
+      ].join(''),
+      owner,
+    }
+  }
+  if (snap.soloAck) {    return {
       kind: 'allow',
       event: 'serial_ack',
       reason: `serial:${snap.soloAck.reason}`,
@@ -120,7 +195,36 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       owner,
     }
   }
-  const cap = Number.isFinite(cfg.maxBlockedPerTurn) ? Math.max(0, Math.floor(cfg.maxBlockedPerTurn)) : 3
+  // Gate 5.5 — 看过花名册、候选也找到了，却还是新开一个。前面那道只管「一眼没
+  // 看过」，模型随手 match 一次就绕过去了——这就是用户说的「根本卡的不严」：闸门
+  // 验的是动作，不是结论。这一道看结论：本 turn 咨询到的候选里，只要有一个的职责
+  // 范围跟这次任务真重叠，就必须先说明为什么不用它。
+  // 只拦一次（reuseForcedTurn）：新开本身合法，说不出理由才是问题，永久拦等于
+  // 禁止新开。拦第二次没有信息增量，只会烧 turn。
+  if (cfg.reusePolicy !== 'new' && Array.isArray(roster) && roster.length > 0 &&
+      rosterMatchThisTurn(snap) && !reuseForcedThisTurn(snap)) {
+    const named = roster.slice(0, 5).map((record) => {
+      const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
+      const scope = record && typeof record.scope === 'string' ? record.scope.trim() : ''
+      return scope === '' ? name : `${name}（${scope.slice(0, 40)}）`
+    })
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REUSE_REQUIRED,
+      reason: [
+        `这次要派的活跟老代理 ${named.join('、')} 的职责范围重叠，${tool} 被拒绝。`,
+        '下一步二选一，不要含糊过去：',
+        `① 用 send_message 唤醒 ${named[0]} 接着做，消息里补「上次之后发生了什么 / 卡在哪 / 下一步做什么」；`,
+        '② 确实要新开，就先把理由写进这一轮的回复里（为什么这些候选都不合适），',
+        '再派一次——本 turn 只拦这一次，写清楚就放行。',
+        '新开一个从零调研的代理，等于把老代理已经踩过的坑重新踩一遍，这是这条规则要防的浪费。',
+      ].join(''),
+      owner,
+      forced: true,
+    }
+  }
+  const cap = blockCap(cfg)
   if (snap.deniedInTurn >= cap) {
     // Hard stop on blocking: a plugin that keeps refusing turns a stuck model
     // into a stuck user. Past the cap it allows and records, which is a
@@ -155,9 +259,47 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
  *
  * @param {object} input
  * @param {object} input.args - `team_task_create` arguments.
+ * @param {boolean} [input.requirementSeeded] - 调用方从磁盘读出来的「清单已经写过」。
  * @returns {{kind: 'allow'} | {kind: 'deny', reason: string, info: object}}
  */
-export function decideTaskCreate ({ args }) {
+export function decideTaskCreate ({ args, snap, cfg, boardAvailable = true, requirementSeeded }) {
+  // 需求闸门先过。描述里承诺「建任务和派发都会被拒」，这里不拦就成了一句空话。
+  // 团队模式关掉时连建任务工具都没有，板子不可用就跳过这道。
+  // 判据跟 spawn 那条一样：内存戳或磁盘条数，任一成立就算写过。
+  if (boardAvailable && cfg && cfg.requirementGate === true && snap &&
+      !seededAlready(snap, requirementSeeded) && snap.deniedInTurn < blockCap(cfg)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REQUIREMENTS_REQUIRED,
+      reason: [
+        '需求清单还是空的，team_task_create 被拒绝。',
+        '下一步：先用 team_requirement action=sync 把用户从头到尾提的要求写进清单',
+        '（items 一条一行，已经做完的加 "[x] " 前缀），再回来建任务。',
+        '任务板记派出去的活，清单记用户说过的要求——先把要求对齐了，任务才建得对。',
+        '确实没有要记的，用 team_requirement action=add text="..." scope=skip 标一下，同样放行。',
+      ].join(''),
+      info: { code: CODE.REQUIREMENTS_REQUIRED },
+    }
+  }
+  // 插话之后那道，跟 spawn 同一套判据。板子不可用时不拦——团队模式关掉时
+  // 连建任务工具都没有，那道闸门无从满足。
+  if (boardAvailable && cfg && cfg.requirementGate === true && snap &&
+      snap.requirementPending === true && snap.deniedInTurn < blockCap(cfg)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.REQUIREMENTS_REQUIRED,
+      reason: [
+        '插话之后这次的新要求还没进清单，team_task_create 被拒绝。',
+        '下一步：用 team_requirement action=add 把刚说的这条加进去',
+        '（做完的加 "[x] " 前缀），再回来建任务。',
+        '写完这一次就放行。不写的话，建任务和派人都过不去。',
+        '这次确实没什么可记的，就 team_requirement action=add text="..." scope=skip 标一下。',
+      ].join(''),
+      info: { code: CODE.REQUIREMENTS_REQUIRED },
+    }
+  }
   const scopes = args ? args.write_scopes : undefined
   if (Array.isArray(scopes) && scopes.some((scope) => typeof scope === 'string' && scope.trim() !== '')) {
     return { kind: 'allow' }
@@ -241,6 +383,10 @@ export function litterNudge ({ snap }) {
   const stats = taskStats(snap)
   // Nothing on the board, or everything on it is already closed.
   if (stats.open <= 0) return ''
+  // A teammate still running is not litter, it is work in flight. Asking to
+  // "close out the batch" while a child is mid-run turns a wait into a chore:
+  // the lead cannot complete a task whose worker has not reported yet.
+  if (runningChildren(snap).length > 0) return ''
   // The batch went out this turn: let it run before asking for completion.
   if (snap.lastSpawnTurn === snap.turn) return ''
   if (snap.lastBoardTurn >= snap.turn) return ''
@@ -251,6 +397,44 @@ export function litterNudge ({ snap }) {
     '下一步：把手上这批收口——team_task_list status=in_progress 看谁在跑，',
     '有结果的 team_task_update action=complete（expected_revision 用刚读到的值），',
     '做不下去的 action=release 并把阻塞原因写回 description。别留烂尾。',
+  ].join('')
+}
+
+/**
+ * 静止态起跑时的那条：任务板上有派出去的活，子代理却一个都没在跑。
+ *
+ * 用户报的就是这个场景：DSH 崩了一次，所有会话都断了，他给主对话发「继续」，
+ * 主对话去看任务板——板上写着 in_progress，于是它以为队友还在跑，继续等或者
+ * 干脆不管了。任务板在这里是骗人的：只要派出去过，无论干活的那个还在不在，
+ * 状态都停在 in_progress。
+ *
+ * 所以这条不判断死活（判不了，快照可能整个是新的），只做一件事：把「去看子代理
+ * 的真实状态」这个动作钉在它下一步上。一 turn 一条，`runningChildren` 有人就不发
+ * ——插话时队友还在跑，那不是静止态。
+ *
+ * @param {object} input
+ * @param {object} input.snap - the session snapshot.
+ * @returns {string} the notice text, or '' when this is not a cold start.
+ */
+export function coldStartNudge ({ snap }) {
+  if (!snap) return ''
+  if (snap.coldNudgedTurn === snap.turn) return ''
+  // 有队友在跑就不是静止态。这一条专治「一个人都不在，板上却全是进行中」。
+  if (runningChildren(snap).length > 0) return ''
+  const waiting = dispatchedTasks(snap)
+  if (waiting.length === 0) return ''
+  const who = waiting.slice(0, 4).map((task) => {
+    const subject = typeof task.subject === 'string' && task.subject !== '' ? `「${task.subject}」` : task.id
+    return `${subject}→${task.owner}`
+  }).join('、')
+  const more = waiting.length > 4 ? `等 ${waiting.length} 条` : ''
+  return [
+    `任务板上有 ${waiting.length} 条已经派出去、还挂着进行中的活（${who}${more}），但现在一个子代理都没在跑。`,
+    '任务板上的「进行中」只说明派出去过，不说明干活的那个还活着——DSH 重启、进程被掐、会话断开之后，',
+    '板子照旧显示进行中，而子代理早就没了。所以这一轮开头先去看子代理的真实运行状态：',
+    'list_agents 读一遍，按名字对上面这几个 owner。',
+    '还在跑的继续等它；不在的那些，按「中断」处理——send_message 带上「上次之后发生了什么 / 卡在哪 / 下一步做什么」',
+    '把它救回来，救不回来再由你自己接手。别拿任务板的状态当子代理的心跳。',
   ].join('')
 }
 
@@ -330,6 +514,51 @@ function codeOrNull (ack) {
 
 /** Tools whose call means "dispatch work to someone else". */
 export const SPAWN_TOOLS = Object.freeze(new Set(['subagent', 'subagent_fork']))
+
+/**
+ * Tools that ask "are we there yet".
+ *
+ * `wait_agent` is the worst of them: it blocks until the child reports, so a
+ * model that calls it in a loop spends every step timing out instead of ending
+ * the turn — and ending the turn is how you wait in this host, because the
+ * result arrives as a new message. `list_agents` is cheap but the same mistake:
+ * it answers a question the plugin already answered.
+ *
+ * Reuse of a finished teammate is a different call and stays allowed: that
+ * `send_message` has a job to do, and it is not a poll.
+ */
+export const POLL_TOOLS = Object.freeze(new Set(['wait_agent', 'list_agents']))
+
+/**
+ * Refuse a poll while a teammate is still running.
+ *
+ * The rule this enforces is the host's own: a running child is waited on by
+ * ending the turn, not by watching it. Watching costs a full request per check,
+ * and every check that times out costs another — money spent to learn nothing,
+ * because the answer arrives on its own either way.
+ *
+ * Silence when nothing is running: `list_agents` on an idle tree is a honest
+ * question with a real answer, and blocking it would break roster lookup.
+ *
+ * @param {object} input
+ * @param {string} input.tool - the tool name being called.
+ * @param {object} input.snap - the session snapshot.
+ * @returns {{kind: string, reason?: string, info?: object}} allow or deny.
+ */
+export function decidePoll ({ tool, snap } = {}) {
+  if (!POLL_TOOLS.has(tool)) return { kind: 'allow' }
+  const running = runningChildren(snap)
+  if (running.length === 0) return { kind: 'allow' }
+  const who = running.slice(0, 3).join('、')
+  return {
+    kind: 'deny',
+    reason: `子代理 ${who} 还在跑，不用查它。`
+      + '这一轮直接结束就是等待——它的结果会作为一条新消息送进来，那时候你自然就知道结果了。'
+      + '现在每一步查一次，查到的还是「还没完」，白烧一次请求。'
+      + '真要收尾就把话说清楚：还在等谁、等它回来之后接什么，然后把这一轮结束掉。',
+    info: { code: 'TEAM_POLL_BLOCKED' },
+  }
+}
 
 /** Tools whose call mutates the board. */
 export const BOARD_CREATE = 'team_task_create'
