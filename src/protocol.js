@@ -140,20 +140,27 @@ export function redispatchSection () {
  * 的坑全部作废，重来一遍。默认先救；用户明确选了「我自己接手」才写另一套。
  *
  * @param {boolean} resume
+ * @param {number} [attempts] - 救几次才放弃，默认 2。
  * @returns {string}
  */
-export function resumeSection (resume) {
+export function resumeSection (resume, attempts) {
+  const tries = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : 2
   if (resume === false) {
     return `## 子代理中断：主对话接手
 子代理报错、卡住或被中断时，不要叫它继续——本会话的策略是由你自己接手。
 先读它的产出和这一步的证据（它已经写下的文件和结论都算数），再接着往下做，
 不要从零重来。接手之后记得在任务板上把那条任务 reassign 给自己，并在花名册补一行。`
   }
+  // 「再发一次」这一条原来写死两次，用户要能自己定几轮才算够。句子跟着数字走，
+  // 否则设置成 3 之后正文还在教它「两次就接手」，读的人只会照正文做。
+  const second = tries >= 2
+    ? `② 没动静就再发一次，换更具体的指令（最多 ${tries} 次）；`
+    : '② 发过一条就没动静，就别再发了——这个会话只给一次机会；'
   return `## 子代理中断：先救它
 子代理因为报错、卡住或被中断停下来，先别自己接手——它手里的上下文还在，一次
 send_message 带上「上次之后发生了什么 / 卡在哪 / 下一步做什么」通常就能接着走。
-判断顺序：① 先 send_message 说明现状并要求继续；② 没动静就再发一次，换更具体的指令；
-③ 两次都救不回来才由主对话接手，接手时先读它已经写下的文件，别从零重来。
+判断顺序：① 先 send_message 说明现状并要求继续；${second}
+③ ${tries} 次都救不回来才由主对话接手，接手时先读它已经写下的文件，别从零重来。
 救回来之后它是老代理，花名册那行更新掉，不要另开一个。不该救的情况：它的失败是任务
 本身不成立（需求错了、数据没有），这时该改需求或问用户，不是催它再试一遍。`
 }
@@ -302,6 +309,7 @@ export function buildProtocolText ({
   reusePolicy,
   redispatch,
   resume,
+  rescueAttempts,
   preflightCheck,
   requirementGate,
   litterNudges,
@@ -316,7 +324,7 @@ export function buildProtocolText ({
   const blocks = [ruleText(preflightCheck)]
   blocks.push(reuseSection(reusePolicy === 'new' ? 'new' : 'reuse'))
   blocks.push(redispatchSection())
-  blocks.push(resumeSection(resume))
+  blocks.push(resumeSection(resume, rescueAttempts))
   const deliver = deliverSection(deliverGate, pollGuard)
   if (deliver !== '') blocks.push(deliver)
   else {

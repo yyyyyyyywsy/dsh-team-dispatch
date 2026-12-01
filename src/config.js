@@ -88,6 +88,8 @@ export const DEFAULTS = Object.freeze({
   redispatchNudge: true,
   // 子代理中断后是救回来还是自己接。开=先 send_message 叫它继续；关=主对话接手。
   resumeInterrupted: true,
+  // 救几次才算够。1 = 发一条消息没动静就接手，3 = 多给两次机会。默认 2。
+  rescueAttempts: 2,
   // 收尾闸门：需求清单还有 open 项，就不许这一轮结束。
   // 子代理还在跑不算理由——结束这一轮就是等它的正确姿势（req-135）。
   // 跟上面几个不同，它拦的不是工具调用而是 turn 的结束，所以单独一个开关。
@@ -147,6 +149,7 @@ export const FORM_FIELDS = Object.freeze([
   'litterNudges',
   'redispatchNudge',
   'resumeInterrupted',
+  'rescueAttempts',
   'deliverGate',
   'pollGuard',
   'rosterPath',
@@ -297,6 +300,7 @@ export function configOverridesFor (raw, sessionId) {
   if (REUSE_POLICIES.includes(own.reusePolicy)) overrides.reusePolicy = own.reusePolicy
   if (typeof own.autoPurgeCompleted === 'boolean') overrides.autoPurgeCompleted = own.autoPurgeCompleted
   if (typeof own.resumeInterrupted === 'boolean') overrides.resumeInterrupted = own.resumeInterrupted
+  if (Number.isFinite(own.rescueAttempts)) overrides.rescueAttempts = own.rescueAttempts
   if (typeof own.deliverGate === 'boolean') overrides.deliverGate = own.deliverGate
   if (typeof own.followMainModel === 'boolean') overrides.followMainModel = own.followMainModel
   if (typeof own.subagentGoalMode === 'boolean') overrides.subagentGoalMode = own.subagentGoalMode
@@ -396,6 +400,12 @@ export function resolveConfig (raw, overrides) {
     purgeNudgeLimit: Number.isFinite(merged.purgeNudgeLimit) && merged.purgeNudgeLimit >= 0
       ? Math.floor(merged.purgeNudgeLimit)
       : DEFAULTS.purgeNudgeLimit,
+    // 救几次。下限 1：0 次就等于「关掉救援」，那个开关是 resumeInterrupted，不该从
+    // 这个数字绕过去——两个入口给出同一个答案才是可控的。夹而不丢：填 0 的人想要
+    // 的是「一次都别救」，给他 1 比悄悄退回默认 2 更贴近他的意思。
+    rescueAttempts: Number.isFinite(merged.rescueAttempts) && merged.rescueAttempts >= 0
+      ? Math.min(5, Math.max(1, Math.floor(merged.rescueAttempts)))
+      : DEFAULTS.rescueAttempts,
     purgeTiming: PURGE_TIMINGS.includes(merged.purgeTiming) ? merged.purgeTiming : DEFAULTS.purgeTiming,
     requirementPurgeTiming: REQUIREMENT_PURGE_TIMINGS.includes(merged.requirementPurgeTiming)
       ? merged.requirementPurgeTiming

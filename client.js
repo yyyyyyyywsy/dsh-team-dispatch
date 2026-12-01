@@ -220,6 +220,8 @@ window.__ModuleLoader__.load({
       'field.meaningfulSubject.desc': '派活时给它起个能看出在做什么的名字，别用 t1/t2 编号。',
       'field.resumeInterrupted': '子代理中断后先救它',
       'field.resumeInterrupted.desc': '出错或卡住时先 send_message 让它接着做；关掉则由主对话接手剩余工作。',
+      'field.rescueAttempts': '救几次才算够',
+      'field.rescueAttempts.desc': '发几条消息还没动静就由主对话接手。1 表示发一条就接手，默认 2。',
       'field.deliverGate': '没干完不许收尾',
       'field.deliverGate.desc': '清单还有没清完的条目时，宿主会把这一轮顶回去再跑一步。子代理还在跑不算——那一轮结束就是等它。关掉等于不拦。',
       'field.pollGuard': '等子代理时不许轮询',
@@ -367,6 +369,8 @@ window.__ModuleLoader__.load({
       'field.meaningfulSubject.desc': 'Ask for a name that says what the work is, not t1/t2.',
       'field.resumeInterrupted': 'Rescue a stopped subagent',
       'field.resumeInterrupted.desc': 'Message it to carry on when it errors out; off means the lead takes the work back.',
+      'field.rescueAttempts': 'Rescue attempts',
+      'field.rescueAttempts.desc': 'How many messages before the lead takes the work back. 1 means one try, default 2.',
       'field.deliverGate': 'No closing early',
       'field.deliverGate.desc': 'While the requirement list still has open rows the host bounces the turn so the lead takes one more step. A teammate still running does not count — ending the turn is how you wait for it.',
       'field.pollGuard': 'No polling while waiting',
@@ -781,6 +785,9 @@ window.__ModuleLoader__.load({
         for (const key of ['autoPurgeCompleted', 'resumeInterrupted', 'subagentGoalMode', 'meaningfulSubject', 'followMainModel', 'preflightCheck', 'deliverGate', 'pollGuard']) {
           if (typeof entry[key] === 'boolean') clean[key] = entry[key]
         }
+        // 数字字段不能混进上面那个 boolean 循环——混进去的结果是写出去的每个值都被
+        // 静默丢掉，面板上点了跟没点一样，而这正是这段注释在防的事。
+        if (Number.isFinite(entry.rescueAttempts)) clean.rescueAttempts = Math.floor(entry.rescueAttempts)
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
           const agents = {}
           for (const [name, route] of Object.entries(entry.agents)) {
@@ -2792,6 +2799,10 @@ window.__ModuleLoader__.load({
           react.createElement(Field, { key: 'redispatchNudge', t, name: 'redispatchNudge' }, toggle('redispatchNudge', value.redispatchNudge)),
           react.createElement(Field, { key: 'resumeInterrupted', t, name: 'resumeInterrupted' },
             toggle('resumeInterrupted', value.resumeInterrupted)),
+          // 数字只在上一个开关打开时才有意义，关着就藏起来——跟 maxBlockedPerTurn
+          // 在 warn 下不显示是同一个道理：留着只会让人以为调了有用。
+          value.resumeInterrupted === false ? null : react.createElement(Field, { key: 'rescueAttempts', t, name: 'rescueAttempts' },
+            number('rescueAttempts', value.rescueAttempts, 1)),
           react.createElement(Field, { key: 'deliverGate', t, name: 'deliverGate' },
             toggle('deliverGate', value.deliverGate)),
           // 轮询闸门跟收尾闸门是一对：一个说「可以走」，一个说「走的时候别敲门」。

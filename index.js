@@ -234,6 +234,9 @@ function loadConfigSchema () {
       resumeInterrupted: z.boolean().default(DEFAULTS.resumeInterrupted).volatile().description(
         '子代理中断后先救它 / When a subagent stops on an error, message it to carry on instead of taking the work back. 关掉则由主对话接手剩余工作。',
       ),
+      rescueAttempts: z.number().default(DEFAULTS.rescueAttempts).min(1).max(5).volatile().description(
+        '救子代理的次数 / How many times to message a stopped subagent before taking the work back. 1 表示发一条没动静就接手，5 表示多给几轮机会。只在上一个开关打开时有用。',
+      ),
       deliverGate: z.boolean().default(DEFAULTS.deliverGate).volatile().description(
         '没干完不许收尾 / Refuse to close the turn while the requirement list still has open items. 打开后模型想说「都做完了」时会被顶回去再跑一步，直到清单清空。子代理还在跑不拦——结束这一轮就是等它，宿主会把结果作为新消息送进来。关掉等于不拦。',
       ),
@@ -356,14 +359,19 @@ const STOP_REASONS = Object.freeze({
  * 可能已经被拆掉了，取名字本来就是尽力而为。
  *
  * @param {{id: string, stopReason: string, label: string}} entry - 队列里的一条。
+ * @param {number} [attempts] - 救几次才放弃，跟设置里那个数字走。
  * @returns {string}
  */
-function resumeText (entry) {
+function resumeText (entry, attempts) {
   const id = String(entry && entry.id !== undefined ? entry.id : '')
   const label = entry && typeof entry.label === 'string' && entry.label !== '' ? entry.label : ''
   const why = STOP_REASONS[entry && entry.stopReason] ?? `停了（${entry && entry.stopReason ? entry.stopReason : 'unknown'}）`
   const who = label !== '' && label !== id ? `${label}（${id}）` : id
-  return `子代理 ${who} ${why}。它手里的上下文还在，先 send_message 叫它接着走：说清上次之后发生了什么、卡在哪、下一步做什么，比重新开一个快得多。连发两次都救不回来，才由主对话接手。走不通就在台账里留个记号，别无限重试。`
+  const tries = Number.isFinite(attempts) && attempts >= 1 ? Math.floor(attempts) : 2
+  const tail = tries >= 2
+    ? `连发 ${tries} 次都救不回来，才由主对话接手。`
+    : '发过一条没动静就由主对话接手。'
+  return `子代理 ${who} ${why}。它手里的上下文还在，先 send_message 叫它接着走：说清上次之后发生了什么、卡在哪、下一步做什么，比重新开一个快得多。${tail}走不通就在台账里留个记号，别无限重试。`
 }
 
 /**
@@ -450,7 +458,7 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn', book = undef
     : '连续派发，收到一个结果就判定并立刻派下一批'
   const resume = live.resumeInterrupted === false
     ? '子代理中断后由主代理接手'
-    : '子代理中断先 send_message 救，两次救不回才接手'
+    : `子代理中断先 send_message 救，${Number.isFinite(live.rescueAttempts) ? Math.floor(live.rescueAttempts) : 2} 次救不回才接手`
   const naming = live.meaningfulSubject === false
     ? '名字不作要求'
     : '子代理要有能看出在做什么的名字'
@@ -938,6 +946,7 @@ export function apply (ctx, rawConfig) {
             return buildProtocolText({
               reusePolicy: live.reusePolicy,
               resume: live.resumeInterrupted,
+              rescueAttempts: live.rescueAttempts,
               preflightCheck: live.preflightCheck,
               requirementGate: live.requirementGate,
               deliverGate: live.deliverGate !== false,
@@ -1970,7 +1979,7 @@ export function apply (ctx, rawConfig) {
       // table is exactly what is out of date when an end event never arrived.
       // This block only drains the result.
       for (const entry of takeResumePending(snap)) {
-        notices.push(createNoticeMessage(resumeText(entry), 'team-dispatch: resume interrupted child'))
+        notices.push(createNoticeMessage(resumeText(entry, live.rescueAttempts), 'team-dispatch: resume interrupted child'))
       }
 
       // Last on purpose. The three blocks above are about work that is owed, and
@@ -1993,6 +2002,7 @@ export function apply (ctx, rawConfig) {
       // change", and that set is exactly the fields the sentence names.
       const settingsSig = JSON.stringify([
         dispatch, mode, live.reusePolicy, live.redispatchNudge, live.resumeInterrupted,
+        live.rescueAttempts,
         live.preflightCheck, live.meaningfulSubject, live.maxBlockedPerTurn,
         live.autoPurgeCompleted, live.purgeTiming,
       ])
