@@ -1940,9 +1940,14 @@ export function apply (ctx, rawConfig) {
       // being read, and it would crowd out the tool results it sits next to.
       const recheckAt = Number.isFinite(payload?.step) ? payload.step : 0
       const lastRecheck = snap.recheckTurn === snap.turn ? snap.recheckStep : 0
-      // A declared serial run is an answer, not a silence. Once the model has said
-      // so — for this turn or the whole session — the reminder has nothing left to
-      // ask for, and repeating it would train the model to ignore this line.
+      // A serial declaration answers the interval it was made in, not the turn.
+      //
+      // It used to silence the reminder for every remaining step of the turn, and
+      // the result was a whole turn going quiet: declare serial at step 6 to get
+      // past the gate, then work alone for another hundred steps with nothing
+      // asking why. That is exactly the failure this reminder exists for, and the
+      // declaration had become the way to switch it off. So it now buys one
+      // interval and the next one speaks again.
       const declared = snap.soloAck !== null && snap.soloAck !== undefined
       // A child still running is the answer, not the silence this reminder was
       // built for. Waiting on a teammate burns steps without dispatching, so the
@@ -1953,12 +1958,18 @@ export function apply (ctx, rawConfig) {
       // Do not advance recheckStep either: the clock should restart once the
       // last child is gone, not count the waiting time against the next one.
       const busy = runningChildren(snap).length > 0
-      if (dispatchMine && !declared && !busy && recheckAt >= RECHECK_STEP && recheckAt - lastRecheck >= RECHECK_STEP) {
+      if (dispatchMine && !busy && recheckAt >= RECHECK_STEP && recheckAt - lastRecheck >= RECHECK_STEP) {
         snap.recheckTurn = snap.turn
         snap.recheckStep = recheckAt
+        // 声明过串行只买一个间隔，不是整轮闭嘴。旧行为是整轮安静，于是「声明一句」
+        // 就成了关掉这条提醒的开关：第 6 步为了过闸门说一句，之后一个人干一百步
+        // 也没人问——那正是这条提醒存在的意义被抹掉的样子。
+        // 计在轮上：同一轮只免一次，跨轮重来。挂会话级的声明要靠这一条才不会永久静音。
+        const bought = declared && snap.soloAck.nudgedTurn !== snap.turn
+        if (bought) snap.soloAck.nudgedTurn = snap.turn
         const open = taskStats(snap).open
         const dispatched = snap.lastSpawnTurn === snap.turn
-        notices.push(createNoticeMessage(
+        if (!bought) notices.push(createNoticeMessage(
           dispatched
             ? `这一轮已经走了 ${payload.step} 步，子代理派出去了。连续派发不是派一次就完：拿到一个结果就判定它、把剩下的活重新差分、能并行的立刻派下一批；队友回报之后这一步如果没有新派发，说明你把并行又收回成串行了。剩下的活如果确实都在同一条依赖链上、或者要改同一批文件、或者共用同一个外部状态，用 team_serial_ack 声明一句，那也算交代清楚。如果你确实在收尾汇总、剩下的活没有能并行的，也用它说一句「剩下的我自己收」，别一声不响地连着走十几步。`
             : `这一轮已经走了 ${payload.step} 步，还没有派出子代理。协议里的连续派发讲的是拿到结果或接到新要求就重新差分再派：如果剩下的活确实能并行，现在就 team_task_create + subagent；如果是同一条依赖链、同一批文件、共用同一个外部状态，用 team_serial_ack 声明一句，别沉默地一个人做完。正在收尾汇总、确实没有能并行的活，也用它说一句。`,
@@ -1969,7 +1980,7 @@ export function apply (ctx, rawConfig) {
         ledger({
           session: key, turn: snap.turn, event: 'nudge',
           tool: 'agent/pre-step', taskBoard: taskStats(snap).created, code: CODE.RECHECK_NUDGE,
-          reason: `step=${payload.step} open=${open} dispatched=${dispatched}`,
+          reason: `step=${payload.step} open=${open} dispatched=${dispatched}${bought ? ' serial=1' : ''}`,
         })
       }
 
