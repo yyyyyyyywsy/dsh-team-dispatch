@@ -1812,18 +1812,21 @@ export function apply (ctx, rawConfig) {
       // 而 checkpoint 要用的 `payload.agent` 这一刻才齐。
       // 只绑 dispatch，不绑 pollGuard：pollGuard 关掉的是「拒绝你去轮询」，
       // 不是「别告诉你队友已经死了」。有人关了轮询保护，就该更能看到这条通知。
-      if (dispatch) {
+      //
+      // 但子代理除外：它没有子代理，「你等的那个已经停了」对它是无意义的噪声，
+      // 更糟的是它会去找一个自己没有的等待对象。核对本身也不必为它跑一遍。
+      if (dispatchMine) {
         await checkChildLiveness(payload?.agent, snap, key)
-      }
-      for (const entry of takeStaleChildren(snap)) {
-        const text = staleText([entry])
-        if (text === '') continue
-        notices.push(createNoticeMessage(text, 'team-dispatch: stale child'))
-        ledger({
-          session: key, turn: snap.turn, event: 'stale-child',
-          tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
-          reason: entry.id, activity: entry.activity,
-        })
+        for (const entry of takeStaleChildren(snap)) {
+          const text = staleText([entry])
+          if (text === '') continue
+          notices.push(createNoticeMessage(text, 'team-dispatch: stale child'))
+          ledger({
+            session: key, turn: snap.turn, event: 'stale-child',
+            tool: 'agent/pre-step', taskBoard: taskStats(snap).created,
+            reason: entry.id, activity: entry.activity,
+          })
+        }
       }
 
       // 静止态起跑：任务板上有派出去的活，却一个子代理都没在跑。
@@ -1978,7 +1981,10 @@ export function apply (ctx, rawConfig) {
       // it has to run before anything reads `runningChildren`, because that
       // table is exactly what is out of date when an end event never arrived.
       // This block only drains the result.
+      // 同样的道理：「队友被打断了，去 send_message 救它」是主代理的活。
+      // 子代理收到这条只会去做一件它做不到的事。队列照常清空，只是不投递。
       for (const entry of takeResumePending(snap)) {
+        if (!dispatchMine) continue
         notices.push(createNoticeMessage(resumeText(entry, live.rescueAttempts), 'team-dispatch: resume interrupted child'))
       }
 
