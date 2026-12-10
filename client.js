@@ -75,6 +75,12 @@ window.__ModuleLoader__.load({
       'panel.title': '派发快捷设置',
       'panel.reusePolicy': '子代理复用策略',
       'panel.reusePolicyDesc': '这个对话里派发时怎么挑人',
+      'panel.teamCap': '团队数量上限',
+      'panel.teamCapDesc': '这个对话最多派几个代理，同一方向的活归给同一个',
+      'panel.cap.6': '最多 6 个',
+      'panel.cap.12': '最多 12 个（默认）',
+      'panel.cap.24': '最多 24 个',
+      'panel.cap.0': '不限',
       'panel.preflight': '派发前先检查',
       'panel.preflightDesc': '派之前先把任务读回来，四项都过了才放行',
       'panel.policy.reuse': '优先复用已有的子代理',
@@ -269,6 +275,12 @@ window.__ModuleLoader__.load({
       'panel.title': 'Dispatch shortcuts',
       'panel.reusePolicy': 'Subagent reuse policy',
       'panel.reusePolicyDesc': 'How dispatch picks people in this conversation',
+      'panel.teamCap': 'Team size cap',
+      'panel.teamCapDesc': 'How many agents this conversation may field, one per direction',
+      'panel.cap.6': 'Up to 6',
+      'panel.cap.12': 'Up to 12 (default)',
+      'panel.cap.24': 'Up to 24',
+      'panel.cap.0': 'No limit',
       'panel.preflight': 'Check before dispatching',
       'panel.preflightDesc': 'Read the task back first; all four checks must pass',
       'panel.policy.reuse': 'Reuse an existing subagent',
@@ -788,6 +800,9 @@ window.__ModuleLoader__.load({
         // 数字字段不能混进上面那个 boolean 循环——混进去的结果是写出去的每个值都被
         // 静默丢掉，面板上点了跟没点一样，而这正是这段注释在防的事。
         if (Number.isFinite(entry.rescueAttempts)) clean.rescueAttempts = Math.floor(entry.rescueAttempts)
+        // 团队上限走同一条数字路。0 是合法值（不限），所以判的是「是不是有限数」，
+        // 不是真假；混进上面那个 boolean 循环就会被静默丢掉——面板上点了没效果。
+        if (Number.isFinite(entry.teamCap) && entry.teamCap >= 0) clean.teamCap = Math.floor(entry.teamCap)
         if (entry.agents && typeof entry.agents === 'object' && !Array.isArray(entry.agents)) {
           const agents = {}
           for (const [name, route] of Object.entries(entry.agents)) {
@@ -1650,6 +1665,11 @@ window.__ModuleLoader__.load({
       // leaks into a conversation you have not opened yet.
       const own = ownChoice(store.sessions, chat) ?? {}
       const policy = own.reusePolicy === 'reuse' || own.reusePolicy === 'new' ? own.reusePolicy : reusePolicyOf(value)
+      // 团队上限：本对话自己选过就用它，否则用设置页的默认值。0 是「不限」，
+      // 是个合法值，所以不能用 `|| ` 兜底——那会把 0 当成没设置。
+      const capRaw = typeof own.teamCap === 'number' ? own.teamCap : value.teamCap
+      const capNum = Math.trunc(Number(capRaw))
+      const capNow = Number.isFinite(capNum) && capNum >= 0 ? capNum : 12
       const stance = dispatchModeOf(store.sessions, chat, value.dispatchMode)
       const purge = typeof own.autoPurgeCompleted === 'boolean' ? own.autoPurgeCompleted : value.autoPurgeCompleted === true
       const goal = typeof own.subagentGoalMode === 'boolean' ? own.subagentGoalMode : value.subagentGoalMode === true
@@ -1727,6 +1747,15 @@ window.__ModuleLoader__.load({
       return react.createElement(
         'div',
         { className: 'td-panel', role: 'menu', 'aria-label': t('panel.title') },
+        // 团队数量上限。用户点名要「在右键图标的快速设置里可以选择」，所以它
+        // 必须在这一层能改；写进 sessions 的 per-session 记录，宿主侧的
+        // configOverridesFor 把 teamCap 送进 resolveConfig，下一次派发就按新值算。
+        picker('teamCap', 'panel.teamCap', 'panel.teamCapDesc', capNow, [
+          { value: 6, labelKey: 'panel.cap.6' },
+          { value: 12, labelKey: 'panel.cap.12' },
+          { value: 24, labelKey: 'panel.cap.24' },
+          { value: 0, labelKey: 'panel.cap.0' },
+        ], (next) => setOwn({ teamCap: Number(next) }), canWrite),
         picker('policy', 'panel.reusePolicy', 'panel.reusePolicyDesc', policy, [
           { value: 'reuse', labelKey: 'panel.policy.reuse' },
           { value: 'new', labelKey: 'panel.policy.new' },

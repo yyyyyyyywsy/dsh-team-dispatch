@@ -50,6 +50,14 @@ function emptySnapshot () {
     soloAck: null,
     // Turn index of the last spawn, used by the "keep working" reminder.
     lastSpawnTurn: -1,
+    // 本会话一共派出去多少个代理。团队上限读的就是这一格——记住「派过几个」
+    // 而不是「现在几个在跑」，因为要防的是流水线：一个接一个地新开，跑完就换人，
+    // 并发数永远是 1，看并发数等于没设上限。只在派发放行时加一。
+    spawnTotal: 0,
+    // 本 turn 有没有用 send_message 把一个老代理真的叫起来过。这是复用闸门的
+    // 另一个出口：文案写着「① 用 send_message 唤醒」，那就得认——不认的话，
+    // 真去复用的人反而被拦，只能再写一条 skip 才能过。
+    reuseWakeTurn: -1,
     // Turn index of the last board mutation, so a new batch resets the nudge.
     lastBoardTurn: -1,
     // How many litter nudges were sent this session (cap 2).
@@ -299,6 +307,39 @@ export function rosterMatchThisTurn (snap) {
 export function noteReuseSkip (snap) {
   if (!snap) return
   snap.reuseSkipTurn = snap.turn
+}
+
+/**
+ * 记下「本 turn 唤醒过一个老代理」。
+ *
+ * 这是复用闸门承认的第二种交代：不是放弃复用，而是真的复用了。
+ *
+ * @param {object} snap - the session snapshot.
+ */
+export function noteReuseWake (snap) {
+  if (!snap) return
+  snap.reuseWakeTurn = snap.turn
+}
+
+/**
+ * 本 turn 是否已经唤醒过老代理。
+ *
+ * @param {object} snap - the session snapshot.
+ * @returns {boolean}
+ */
+export function reuseWakeThisTurn (snap) {
+  if (!snap || !Number.isFinite(snap.reuseWakeTurn)) return false
+  return snap.reuseWakeTurn >= 0 && snap.reuseWakeTurn === snap.turn
+}
+
+/**
+ * 记下「又派出去一个」。只该在派发放行之后调用。
+ *
+ * @param {object} snap - the session snapshot.
+ */
+export function noteSpawn (snap) {
+  if (!snap) return
+  snap.spawnTotal = (Number.isFinite(snap.spawnTotal) ? snap.spawnTotal : 0) + 1
 }
 
 /**

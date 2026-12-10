@@ -36,6 +36,7 @@ export const CODE = Object.freeze({
   POLL_BLOCKED: 'TEAM_POLL_BLOCKED',
   PRESENCE: 'TEAM_PRESENCE',
   REUSE_REQUIRED: 'TEAM_REUSE_REQUIRED',
+  TEAM_CAP_REACHED: 'TEAM_CAP_REACHED',
   PREFLIGHT_REQUIRED: 'TEAM_PREFLIGHT_REQUIRED',
   REQUIREMENTS_REQUIRED: 'TEAM_REQUIREMENTS_REQUIRED',
   COLD_START: 'TEAM_COLD_START',
@@ -308,6 +309,7 @@ export function subagentSection () {
  */
 export function buildProtocolText ({
   reusePolicy,
+  teamCap,
   redispatch,
   resume,
   rescueAttempts,
@@ -366,9 +368,16 @@ export function buildProtocolText ({
     : '本会话每轮拦截次数按默认上限'
   // 闸门那句接在这一段后面，不另起一段：单独成段要多占一个空行，注入文本有行数预算。
   // 换行接上去，标题仍在行首，不影响可读性。
+  // 团队规模上限。写进 prompt 是因为这条要模型自己按方向归类：插件只看数量，
+  // 看不出「这三件是同一个方向该归一个人」。数说给模型听，归类由它做，数量由
+  // 闸门管——两边都做，才既不会摊流水线，也不会为同一件事开三个人。
+  const teamCapNumber = Math.trunc(Number(teamCap))
+  const teamCapLine = Number.isFinite(teamCapNumber) && teamCapNumber > 0
+    ? `团队规模上限：本会话最多派 ${teamCapNumber} 个代理，按方向与场景归类，一个方向一个代理，同一类活归给已经在跑的那个人；到顶就派不出去。`
+    : ''
   const gateLine = requirementGateSection(requirementGate)
   const tail = gateLine === '' ? '' : `\n${gateLine}`
-  blocks.push(`## 本会话的上限\n${cap}；超过之后放行并记账，那是防死锁，不是许可。${tail}`)
+  blocks.push(`## 本会话的上限\n${cap}；超过之后放行并记账，那是防死锁，不是许可。${teamCapLine}${tail}`)
   return blocks.join('\n\n')
 }
 

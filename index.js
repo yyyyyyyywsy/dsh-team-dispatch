@@ -83,6 +83,8 @@ import {
   noteDeliverBlocked,
   toolAdmitted,
   toolName,
+  noteSpawn,
+  noteReuseWake,
 } from './src/state.js'
 import {
   BOARD_CREATE,
@@ -1000,6 +1002,7 @@ export function apply (ctx, rawConfig) {
               litterNudges: live.litterNudges,
               purgeNudges: live.autoPurgeCompleted !== false && live.purgeTiming !== 'off',
               maxBlockedPerTurn: live.maxBlockedPerTurn,
+              teamCap: live.teamCap,
               requirements: book,
               notesBook: own && encodeBook(own),
               requirementNudge: live.requirementNudge !== false,
@@ -1242,6 +1245,15 @@ export function apply (ctx, rawConfig) {
         const reuseCandidates = live.reusePolicy === 'new' || spawnText === ''
           ? []
           : await reachableOnly(roster.match(spawnText, 5).records, exec)
+        // 花名册一共多少条。闸门判的是「有没有老代理可复用」，不是「这次的措辞
+        // 像不像旧记录」——所以这个数必须来自整份花名册。读失败按 0 算：读不出
+        // 花名册就等于不知道有老代理，那种情况下拦人只是在拦诚实派发。
+        let rosterSize = 0
+        try {
+          rosterSize = rosterRows(live.rosterPath).length
+        } catch {
+          rosterSize = 0
+        }
         // 需求清单写过没有，读磁盘算。只认内存戳的话，snapshot 被淘汰或换进程
         // （headless 每轮新进程）都会重新拦一次，「一个会话只拦一次」就废了。
         const seededNow = snap.requirementSeeded === true || requirementStats(requirements.read(key)).recorded > 0
@@ -1252,12 +1264,20 @@ export function apply (ctx, rawConfig) {
           owner: typeof args.name === 'string' ? args.name : undefined,
           boardAvailable,
           roster: reuseCandidates,
+          rosterSize,
+          teamCap: live.teamCap,
+          spawnTotal: Number.isFinite(snap.spawnTotal) ? snap.spawnTotal : 0,
           requirementSeeded: seededNow,
         })
         // Only a call that actually went out counts as a dispatch. A denied one
         // did not put anyone to work, and counting it would suppress the
         // "tasks left open" reminder for the rest of the turn.
-        if (decision.kind !== 'deny') snap.lastSpawnTurn = snap.turn
+        if (decision.kind !== 'deny') {
+          snap.lastSpawnTurn = snap.turn
+          // 派出去一个就记一个。团队上限数的是累计值，不是当前并发：要防的是
+          // 流水线（跑完一个换一个，并发永远是 1），不是并行。
+          noteSpawn(snap)
+        }
         // 第二道复用闸门（看过花名册却还是新开）现在只有一个出口：显式放弃
         // （team_roster action=skip）。以前是「拦一次就放行」，模型什么都不说也能
         // 过——用户说的「卡的不严」就是它。所以这里不再记「已拦过一次」的戳。
@@ -1368,6 +1388,14 @@ export function apply (ctx, rawConfig) {
       if (!live.enabled) return next()
 
       const snap = store.snapshotFor(key)
+
+      // 真把老代理叫起来了，就算已经交代过复用。拒绝文案里写的第一条路就是
+      // 「用 send_message 唤醒」，不认这条路的话，真去复用的人反而被拦，只能
+      // 再补一条 skip 才过得去——那闸门就成了逼人写字，不是逼人复用。
+      // 只认成功：失败的那次还会再被拦，它自己会看到 unavailable 的错误。
+      if (tool === 'send_message' && (result === null || typeof result !== 'object' || result.isError !== true)) {
+        noteReuseWake(snap)
+      }
 
       // A board call that fails as "unknown tool" is the other proof that the
       // board is not mounted in this session (Team mode off). Remember it, so

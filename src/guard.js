@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { dispatchedTasks, preflightThisTurn, reuseSkipThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
+import { dispatchedTasks, preflightThisTurn, reuseSkipThisTurn, reuseWakeThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -83,7 +83,7 @@ function seededAlready (snap, requirementSeeded) {
  *   不传就只看内存戳，那是旧行为。
  * @returns {{kind: 'allow'|'deny'|'allow-over-cap', event: string, reason?: string, code?: string, info?: object}}
  */
-export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [], requirementSeeded }) {
+export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [], rosterSize = 0, teamCap = 0, spawnTotal = 0, requirementSeeded }) {
   if (!boardAvailable) {
     // Team mode is off: the four board tools are not registered at all. A gate
     // that demands one would be impossible to satisfy and would block every
@@ -169,6 +169,49 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
     }
   }
 
+  // Gate 4.6 — 团队规模上限。判的是「这个会话一共派过几个」，不是「现在几个在
+  // 跑」：要防的是流水线——一个接一个地新开，跑完就换人，并发数永远是 1，看
+  // 并发数等于没设上限。数到上限就拒，并告诉他两条路：要么把活归给已有方向，
+  // 要么自己去右键面板把上限调上去。
+  //
+  // 0 表示不设限，所以这里必须显式判 `teamCap > 0`，否则默认值被读坏成 0 时
+  // 会把所有派发拒掉。
+  if (teamCap > 0 && spawnTotal >= teamCap) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.TEAM_CAP_REACHED,
+      reason: [
+        `本会话已经派过 ${spawnTotal} 个代理，到了团队数量上限 ${teamCap}，${tool} 被拒绝。`,
+        '下一步二选一：① 把这次的活归到已有方向，用 send_message 交给那个方向上的老代理；',
+        '② 确实要扩编，就在输入框图标右键的快速设置里，或者设置页的「智能体调度」里，',
+        `把团队数量上限调大（比如从 ${teamCap} 调到 ${teamCap + 4}），再派。`,
+        '同类的事归给同一个代理，不是为每件小事新开一个——这才是并行，不是流水线。',
+      ].join(''),
+      owner,
+    }
+  }
+  // 团队规模上限。数的是本会话累计派出去的代理数，不是当前并发：要防的是
+  // 流水线——跑完一个换一个，并发永远是 1，按并发算的上限永远看不出超。
+  // 0 或不设值表示不设限，那样整段跳过。
+  // 排在复用闸门之前：先看该不该复用，再谈还能不能再开。反过来会把「已经到顶
+  // 了该复用」错报成「先随便复用一下」，两件事的下一步动作不一样。
+  const teamCapLimit = Math.trunc(Number(teamCap))
+  if (Number.isFinite(teamCapLimit) && teamCapLimit > 0 && spawnTotal >= teamCapLimit && snap.deniedInTurn < blockCap(cfg)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.TEAM_CAP_REACHED,
+      reason: [
+        `本会话已经派了 ${spawnTotal} 个子代理，团队上限是 ${teamCapLimit}，${tool} 被拒绝。`,
+        '下一步：同一方向的小事归给已经在跑的那个代理，用 send_message 派给它，',
+        '不要为每件小事新开一个——一个方向一个代理，同类活归同一个。',
+        '这个上限在输入框图标的右键面板里可以改，改完下一次派发就按新值算。',
+      ].join(''),
+      info: { code: CODE.TEAM_CAP_REACHED, cap, spawnTotal },
+      owner,
+    }
+  }
   // Gate 5 — 复用优先。这条以前只是 prompt 里的一句话：台账 72 次 dispatch 只有
   // 5 次 roster_hit，说明「先看花名册」全靠自觉。它只在调用方真给了候选时才拦：
   // 没有候选就不知道有老代理可复用，在那里拒绝等于拦住诚实的派发。
@@ -179,7 +222,11 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
   // TEAM_REUSE_REQUIRED 出现 0 次、allow 的 reason 只有 task-board-present 和
   // board-unavailable，就是这个提前返回造成的：整条规则是死代码。
   // 两道闸门判的是「要不要复用」，跟「板子上有没有任务」没有关系，不该被它短路。
-  if (Array.isArray(roster) && roster.length > 0 && cfg.reusePolicy !== 'new' && !rosterMatchThisTurn(snap)) {
+  // 判的是「花名册里有没有老代理」，不是「这次文本匹配到几个」。原来用后者，
+  // 于是新任务的描述只要跟历史记录措辞不像，候选就是空数组，两道闸门一起跳过——
+  // 这就是五十多次派发只留下八条 skip 的原因：闸门只在措辞撞上的时候存在。
+  // 空花名册照样放行：没有老代理可复用，拦下来只会逼人写假理由。
+  if (rosterSize > 0 && cfg.reusePolicy !== 'new' && !rosterMatchThisTurn(snap)) {
     const named = roster.slice(0, 5).map((record) => {
       const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
       const scope = record && typeof record.scope === 'string' ? record.scope.trim() : ''
@@ -190,7 +237,7 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       event: 'deny',
       code: CODE.REUSE_REQUIRED,
       reason: [
-        `花名册里有 ${roster.length} 个职责重叠的老代理：${named.join('、')}，${tool} 被拒绝。`,
+        `花名册里已经有 ${rosterSize} 个老代理，职责可能跟这次重叠${named.length > 0 ? `：${named.join('、')}` : ''}，${tool} 被拒绝。`,
         '下一步：先 team_roster action=match（query 写这次的任务描述）确认候选，或直接 send_message 唤醒其中一个，',
         '并在消息里补「上次之后发生了什么 / 卡在哪 / 下一步做什么」。',
         '确实要新开，就在回复里说明为什么这些候选都不合适，然后本 turn 再派。',
@@ -207,8 +254,8 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
   // 唤醒了一个。以前出口是「拦过一次就放行」，模型什么都不用说也能过——用户
   // 说的「卡的不严」正是这个。理由要写成一条可核对的记录，不是回复里的一句话，
   // 因为插件读不到回复正文。
-  if (cfg.reusePolicy !== 'new' && Array.isArray(roster) && roster.length > 0 &&
-      rosterMatchThisTurn(snap) && !reuseSkipThisTurn(snap)) {
+  if (cfg.reusePolicy !== 'new' && rosterSize > 0 &&
+      rosterMatchThisTurn(snap) && !reuseSkipThisTurn(snap) && !reuseWakeThisTurn(snap)) {
     const named = roster.slice(0, 5).map((record) => {
       const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
       const scope = record && typeof record.scope === 'string' ? record.scope.trim() : ''

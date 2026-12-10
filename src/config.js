@@ -120,6 +120,11 @@ export const DEFAULTS = Object.freeze({
   // 派发前先回读任务。默认关：打开之后每次派发前要多调一次 team_task_get，
   // 有人就是不想多这一步。关掉等于不检查，直接派。
   preflightCheck: false,
+  // 团队规模上限：本会话最多派多少个代理，0 = 不设限。默认 12。
+  // 一个方向一个代理，同类活归给同一个，十二个方向够覆盖绝大多数工程；
+  // 再多就是在为每件小事新开一个，等于把并行摊成流水线。这个数被三处读：
+  // 派发闸门（超了就拒）、注入文本（每轮念一遍当前值）、右键面板（改它）。
+  teamCap: 12,
 })
 
 /**
@@ -138,6 +143,7 @@ export const FORM_FIELDS = Object.freeze([
   'mode',
   'defaultDispatchOn',
   'dispatchMode',
+  'teamCap',
   'reusePolicy',
   'preflightCheck',
   'followMainModel',
@@ -277,6 +283,25 @@ export function dispatchModeFor (raw, sessionId) {
 }
 
 /**
+ * How many agents this conversation may field at once. 0 means no limit.
+ *
+ * 会话自己的选择优先：面板改的是这一场，不是全局默认。非法值（负数、NaN、
+ * 非数字）一律退回默认，不猜用户的意图——一个被读坏的上限会把整场锁死。
+ *
+ * @param {unknown} raw - the row's config.
+ * @param {string|undefined} sessionId - the conversation.
+ * @returns {number} the cap, or 0 for unlimited.
+ */
+export function teamCapOf (raw, sessionId) {
+  const own = sessionChoice(raw, sessionId)
+  const ownCap = own === undefined ? undefined : Math.trunc(Number(own.teamCap))
+  if (Number.isFinite(ownCap) && ownCap >= 0) return ownCap
+  const baseCap = Math.trunc(Number(plainConfig(raw).teamCap))
+  if (Number.isFinite(baseCap) && baseCap >= 0) return baseCap
+  return DEFAULTS.teamCap
+}
+
+/**
  * Turn a conversation's entry into the config fields it overrides.
  *
  * The short keys are what the client half writes; this is the one place that
@@ -298,6 +323,10 @@ export function configOverridesFor (raw, sessionId) {
   if (typeof own.preflightCheck === 'boolean') overrides.preflightCheck = own.preflightCheck
   if (typeof own.requirementGate === 'boolean') overrides.requirementGate = own.requirementGate
   if (REUSE_POLICIES.includes(own.reusePolicy)) overrides.reusePolicy = own.reusePolicy
+  // 团队上限走同一条路：面板选了就写进 sessions，这里把它送进 resolveConfig。
+  // 少了这一行，面板上选 6 和选 24 没有任何区别——用户说的「选了没效果」。
+  const ownCap = Math.trunc(Number(own.teamCap))
+  if (Number.isFinite(ownCap) && ownCap >= 0) overrides.teamCap = ownCap
   if (typeof own.autoPurgeCompleted === 'boolean') overrides.autoPurgeCompleted = own.autoPurgeCompleted
   if (typeof own.resumeInterrupted === 'boolean') overrides.resumeInterrupted = own.resumeInterrupted
   if (Number.isFinite(own.rescueAttempts)) overrides.rescueAttempts = own.rescueAttempts
@@ -400,6 +429,11 @@ export function resolveConfig (raw, overrides) {
     purgeNudgeLimit: Number.isFinite(merged.purgeNudgeLimit) && merged.purgeNudgeLimit >= 0
       ? Math.floor(merged.purgeNudgeLimit)
       : DEFAULTS.purgeNudgeLimit,
+    // 团队规模上限。0 是「不限」，是个合法值——所以判的是「是不是有限数且非负」，
+    // 不是真假。负数、NaN、字符串一律退回默认：一个被读坏的上限会把整场锁死。
+    teamCap: Number.isFinite(merged.teamCap) && merged.teamCap >= 0
+      ? Math.floor(merged.teamCap)
+      : DEFAULTS.teamCap,
     // 救几次。下限 1：0 次就等于「关掉救援」，那个开关是 resumeInterrupted，不该从
     // 这个数字绕过去——两个入口给出同一个答案才是可控的。夹而不丢：填 0 的人想要
     // 的是「一次都别救」，给他 1 比悄悄退回默认 2 更贴近他的意思。
