@@ -1231,3 +1231,17 @@ export function createLedger ({ path, enabled, logger }) {
   }
 }
 
+
+/**
+ * 台账里这个会话派过多少次。内存计数活不过一个进程，headless 每轮新进程
+ * 都会把它清零，上限就永远到不了；台账是跨进程的，所以按行数再数一遍。
+ */
+export function countDispatches (text, session) {
+  if (typeof text !== 'string' || text === '' || typeof session !== 'string' || session === '') return 0
+  const tag = `"session":"${session}"`
+  let count = 0
+  for (const line of text.split('\n')) {
+    if (line.includes(tag) && line.includes('"event":"dispatch"')) count += 1
+  }
+  return count
+}

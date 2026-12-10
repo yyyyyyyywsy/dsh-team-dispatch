@@ -83,7 +83,7 @@ function seededAlready (snap, requirementSeeded) {
  *   不传就只看内存戳，那是旧行为。
  * @returns {{kind: 'allow'|'deny'|'allow-over-cap', event: string, reason?: string, code?: string, info?: object}}
  */
-export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [], rosterSize = 0, teamCap = 0, spawnTotal = 0, requirementSeeded }) {
+export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, roster = [], rosterSize = 0, teamCap = 0, spawnTotal = 0, requirementSeeded, readyAgents = null }) {
   if (!boardAvailable) {
     // Team mode is off: the four board tools are not registered at all. A gate
     // that demands one would be impossible to satisfy and would block every
@@ -313,6 +313,29 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
   // 之后：它们判的是「要不要复用」，跟板子上有没有任务没关系。原来这一句在
   // 闸门之前，而 spawn 前建任务是硬门槛，于是它每次都短路掉下面两道，整条
   // 复用规则成了死代码。
+  // Gate 4.8 — 派谁。用户要求：主代理只能派台账里已经写好方向的代理。没给
+  // name、名字不在台账上、在台账上但方向是空的，三种都拒。排在放行之前，
+  // 但让前面几道理由更具体的闸门先说话。
+  // readyAgents 为 null 表示台账读不出来（不是「台账是空的」）：读不出来就
+  // 等于不知道有哪些方向，这时拦人只是在拦诚实派发，跳过这道闸门。
+  if (Array.isArray(readyAgents)) {
+    const spawnOwner = typeof owner === 'string' ? owner.trim() : ''
+    if (!readyAgents.includes(spawnOwner)) {
+      return {
+        kind: 'deny',
+        event: 'deny',
+        code: CODE.DIRECTION_REQUIRED,
+        reason: [
+          spawnOwner === '' ? `${tool} 没给 name，被拒绝。` : `台账里没有 ${spawnOwner} 的方向，${tool} 被拒绝。`,
+          '用户设的规矩：只能派台账里已经写好方向的代理。下一步二选一——',
+          '① 这个方向已经有代理，直接 send_message 唤醒它，别新开；',
+          `② 确实要新开，先 team_roster action=append name=${spawnOwner === '' ? '<名字>' : spawnOwner} scope=<这个方向负责什么> done=<下一步干什么>，再派。`,
+          '台账同时喂给系统提示和右侧面板：不写方向就没有这一行，下一个 spawn 会被同一道闸门挡回来。',
+        ].join(''),
+        owner,
+      }
+    }
+  }
   if (taskStats(snap).created > 0) {
     return { kind: 'allow', event: 'allow', reason: 'task-board-present', owner }
   }

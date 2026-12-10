@@ -84,6 +84,7 @@ import {
   toolAdmitted,
   toolName,
   noteSpawn,
+  countDispatches,
   noteReuseWake,
   noteWoke,
   noteDirectionPending,
@@ -1260,6 +1261,27 @@ export function apply (ctx, rawConfig) {
         // 需求清单写过没有，读磁盘算。只认内存戳的话，snapshot 被淘汰或换进程
         // （headless 每轮新进程）都会重新拦一次，「一个会话只拦一次」就废了。
         const seededNow = snap.requirementSeeded === true || requirementStats(requirements.read(key)).recorded > 0
+        // 累计派过多少个。内存计数只活在一个进程里，headless 每轮新进程会让它
+        // 从 0 重新数，上限就永远到不了——用户看到的就是「设了 12 还能一直派」。
+        // 所以再按台账里这个会话的 dispatch 条数取大值：台账是跨进程的。
+        let spawnTotal = Number.isFinite(snap.spawnTotal) ? snap.spawnTotal : 0
+        try {
+          const counted = countDispatches(readFileSync(live.metricsPath, 'utf8'), key)
+          if (counted > spawnTotal) spawnTotal = counted
+        } catch {}
+        // 台账里写好方向的代理名单。读不出来、或者台账一行都没有，都给 null，
+        // 闸门跳过：一个还没有任何记录的花名册，拦下来只会把第一次派发也堵死。
+        let readyAgents = null
+        try {
+          const rows = rosterRows(live.rosterPath)
+          const named = rows
+            .filter((record) => typeof record?.name === 'string' && record.name.trim() !== '' &&
+              typeof record?.scope === 'string' && record.scope.trim() !== '')
+            .map((record) => record.name.trim())
+          readyAgents = named.length > 0 ? named : null
+        } catch {
+          readyAgents = null
+        }
         const decision = decideSpawn({
           snap,
           cfg: live,
@@ -1269,8 +1291,9 @@ export function apply (ctx, rawConfig) {
           roster: reuseCandidates,
           rosterSize,
           teamCap: live.teamCap,
-          spawnTotal: Number.isFinite(snap.spawnTotal) ? snap.spawnTotal : 0,
+          spawnTotal,
           requirementSeeded: seededNow,
+          readyAgents,
         })
         // Only a call that actually went out counts as a dispatch. A denied one
         // did not put anyone to work, and counting it would suppress the

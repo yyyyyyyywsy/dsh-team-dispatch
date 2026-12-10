@@ -334,6 +334,9 @@ function directionsSection (directions) {
     '方向变多了要合并：先让被合并的那个用 send_message 把干过的活、进度、近况、结果交代给留下的那个，',
     '再 team_roster action=merge；合并完给空出来的代理 action=append 一个新方向，它才算真的在做事。',
     '派完不写方向，下一个 spawn 会被 TEAM_DIRECTION_REQUIRED 挡住。',
+    '新开一个代理之前也要先写：team_roster action=append name=t7 scope=<这个方向负责什么>，',
+    '台账里没有方向的代理派不出去——名字不在表上、或者表上方向空着，spawn 一律被挡。',
+    '团队累计派到数量上限后不再放行，那时只能把活归给已有方向的人。',
   ].join('\n')
 }
 
