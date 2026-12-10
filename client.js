@@ -502,11 +502,22 @@ window.__ModuleLoader__.load({
     function describeError (error) {
       if (error === null || error === undefined) return ''
       if (typeof error === 'string') return error
-      if (typeof error.message === 'string' && error.message !== '') return error.message
-      return String(error)
+      const text = typeof error.message === 'string' && error.message !== ''
+        ? error.message
+        : String(error)
+      // 宿主的原子写有一把文件锁，并发保存会等超时。原文是
+      // "atomic-write: timed out waiting for the writer lock at ..."，
+      // 对着这行英文点第二次保存没有意义，所以说清楚发生了什么、该怎么做。
+      if (/writer lock|timed out waiting/i.test(text)) {
+        return '配置文件正被另一个写入占用，等一秒再点一次'
+      }
+      return text
     }
 
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+    /** 保存撞上宿主写锁时的等待间隔，用完就认输。 */
+    const LOCK_RETRY_DELAYS = [250, 700, 1500]
 
     /** Whether a namespace view is this plugin's, judged by schema before value. */
     function looksLikeThisPlugin (view) {
@@ -1360,7 +1371,18 @@ window.__ModuleLoader__.load({
       store.writeError = ''
       emit()
       try {
-        unwrap(await withTimeout(remote.settings.update(store.ns, outgoing, store.revision), 15000, 'settings/update'))
+        // 连续点两下会撞上宿主的写锁，第一次超时并不代表这次保存失败。
+        // 退避重试比重放整段乐观状态便宜，也不会让用户看到假失败。
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            unwrap(await withTimeout(remote.settings.update(store.ns, outgoing, store.revision), 15000, 'settings/update'))
+            break
+          } catch (error) {
+            const locked = /writer lock|timed out waiting/i.test(describeError(error))
+            if (!locked || attempt >= LOCK_RETRY_DELAYS.length) throw error
+            await sleep(LOCK_RETRY_DELAYS[attempt])
+          }
+        }
         store.busy = false
         // The host may answer before the mirror observes the new revision; a short
         // settle loop is cheaper than a flickering chip.
@@ -1405,6 +1427,9 @@ window.__ModuleLoader__.load({
 .td-panel__row[disabled]:hover{background:transparent}
 .td-panel__label{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
 .td-panel__sub{font-size:11px;opacity:.6;white-space:normal;line-height:1.35}
+/* 台账里的同一份行样式只读，不点开任何东西，光标别装成按钮。 */
+.td-dirs{margin:2px 0 12px}
+.td-dirs .td-panel__row{cursor:default}
 .td-panel__value{flex:none;font-size:12px;opacity:.85}
 .td-panel__group{display:flex;flex-direction:column;gap:2px;padding:2px 0}
 .td-panel__group+.td-panel__group{border-top:1px solid var(--dsh-border,rgba(127,127,127,.18));margin-top:4px;padding-top:6px}
@@ -1779,43 +1804,6 @@ window.__ModuleLoader__.load({
         item('followModel', 'panel.followModel', 'panel.followModelDesc', followModel, () => setOwn({ followMainModel: !followModel }), canWrite),
         item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setOwn({ subagentGoalMode: !goal }), canWrite),
         item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setOwn({ meaningfulSubject: !subject }), canWrite),
-        // 每个子代理在做什么。跟系统提示里注入的是同一份台账（同一个文件、同一个
-        // scope 字段），所以面板和 prompt 不可能各说一套。用户要「风格和已有的
-        // ui 显示一样」，这里直接复用面板已有的分组与行样式，不新造控件。
-        //
-        // 只列最新一行：同一个名字会有多行历史（append-only），面板要回答的是
-        // 「它现在干什么」，不是流水账。
-        ...(() => {
-          if (!(store.roster instanceof Map) || store.roster.size === 0) return []
-          const rows = []
-          for (const [name, history] of store.roster) {
-            if (rows.length >= 12) break
-            const last = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null
-            const scope = last && typeof last.scope === 'string' ? last.scope.trim() : ''
-            rows.push(react.createElement(
-              'div',
-              { key: `dir-${name}`, className: 'td-panel__row', title: scope },
-              react.createElement(
-                'div',
-                { className: 'td-panel__label' },
-                react.createElement('span', null, name),
-                react.createElement('span', { className: 'td-panel__sub' }, scope === '' ? t('panel.directionEmpty') : scope),
-              ),
-            ))
-          }
-          return [
-            react.createElement(
-              'div',
-              { key: 'dir-group', className: 'td-panel__group' },
-              react.createElement(
-                'div',
-                { className: 'td-panel__grouphead' },
-                react.createElement('span', { className: 'td-panel__grouplabel' }, t('panel.directions')),
-              ),
-              ...rows,
-            ),
-          ]
-        })(),
         ...(store.writeError !== ''
           ? [react.createElement('div', { key: 'err', className: 'td-panel__error' }, `${t('panel.saveFailed')}: ${store.writeError}`)]
           : []),
@@ -1867,6 +1855,42 @@ window.__ModuleLoader__.load({
         // tasks" read as if it filtered the agents.
         action === undefined || action === null ? null : action,
       )
+    }
+
+    /**
+     * 每个代理在做什么。读的是 team_roster 写的那份台账（同一个文件、同一个
+     * scope 字段），所以表和系统提示里注入的方向不会各说一套。
+     *
+     * 一个名字会有多行历史（append-only），这里只取最后一行：要回答的是
+     * 「它现在干什么」，不是流水账。台账为空时整块不出现，不留一个空标题。
+     */
+    function directionsBlock (t) {
+      if (!(store.roster instanceof Map) || store.roster.size === 0) return []
+      const rows = []
+      for (const [name, history] of store.roster) {
+        if (rows.length >= 12) break
+        const last = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null
+        const scope = last && typeof last.scope === 'string' ? last.scope.trim() : ''
+        rows.push(react.createElement(
+          'div',
+          { key: `dir-${name}`, className: 'td-panel__row', title: scope },
+          react.createElement(
+            'div',
+            { className: 'td-panel__label' },
+            react.createElement('span', null, name),
+            react.createElement('span', { className: 'td-panel__sub' }, scope === '' ? t('panel.directionEmpty') : scope),
+          ),
+        ))
+      }
+      return [
+        react.createElement(Section, {
+          key: 'dir-sec',
+          t,
+          nameKey: 'panel.directions',
+          note: String(store.roster.size),
+        }),
+        react.createElement('div', { key: 'dir-rows', className: 'td-dirs' }, ...rows),
+      ]
     }
 
     function SubagentRows (props) {
@@ -2559,6 +2583,7 @@ window.__ModuleLoader__.load({
           shownRows.length === 0 && rows.length > 0
             ? react.createElement('div', { className: 'td-empty' }, t('view.agentsRunningEmpty'))
             : react.createElement(SubagentRows, { t, rows: shownRows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
+          ...directionsBlock(t),
           react.createElement(Section, {
             t,
             nameKey: 'view.tasks',
