@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { dispatchedTasks, preflightThisTurn, reuseSkipThisTurn, reuseWakeThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
+import { dispatchedTasks, pendingDirections, preflightThisTurn, reuseSkipThisTurn, reuseWakeThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -275,6 +275,26 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       ].join(''),
       owner,
       forced: true,
+    }
+  }
+  // Gate 4.7 — 派出去的新代理，方向必须当场进台账。
+  //
+  // 台账同一份数据喂两处：系统提示里那张「每个代理在做什么」，和面板上的
+  // 方向列表。派了不记，两处都看不见它——主代理下一轮照着旧名单派活，方向
+  // 和人数一起漂，用户以为插件在管方向，其实什么都没管。所以不是提醒，是拦住。
+  const missingDirections = pendingDirections(snap)
+  if (missingDirections.length > 0 && snap.deniedInTurn < blockCap(cfg)) {
+    return {
+      kind: 'deny',
+      event: 'deny',
+      code: CODE.DIRECTION_REQUIRED,
+      reason: [
+        `刚派出去的 ${missingDirections.join('、')} 还没有在台账里写方向，${tool} 被拒绝。`,
+        '下一步：team_roster action=append name=<名字> scope=<这个方向负责什么> done=<这一轮干什么>，写完再继续。',
+        '台账同时喂给系统提示和面板：不写，下一轮注入里就没有它，主代理会照着旧名单派活。',
+        '合并过方向也一样——合并完要给空出来的代理 append 一个新方向，它才算真的在做事。',
+      ].join(''),
+      owner,
     }
   }
   const cap = blockCap(cfg)

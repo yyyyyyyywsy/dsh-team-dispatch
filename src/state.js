@@ -275,6 +275,83 @@ export function enterTurn (snap, turn) {
  * @param {object} snap - the session snapshot.
  * @param {string[]} [names] - 这次 match 命中的候选名。
  */
+/**
+ * 本 turn 唤醒过哪些老代理。
+ *
+ * 合并方向的前提是「转接做完」：被合并的那个把干过什么、进度、近况、结果交代给
+ * 留下的那个。这件事没有第二种证据能读到——插件看不见消息正文，只看得见调用。
+ * 所以判据定在「这个 turn 里确实给保留方发过消息」，而不是「模型说发过了」。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} name - the agent that was messaged.
+ */
+export function noteWoke (snap, name) {
+  if (!snap || typeof name !== 'string' || name.trim() === '') return
+  if (snap.wokeTurn !== snap.turn) {
+    snap.wokeTurn = snap.turn
+    snap.wokeTargets = []
+  }
+  const target = name.trim()
+  if (!snap.wokeTargets.includes(target)) snap.wokeTargets.push(target)
+}
+
+/**
+ * @param {object} snap - the session snapshot.
+ * @returns {string[]} agents messaged this turn.
+ */
+export function wokeThisTurn (snap) {
+  if (!snap || snap.wokeTurn !== snap.turn) return []
+  return Array.isArray(snap.wokeTargets) ? snap.wokeTargets : []
+}
+
+/**
+ * 派出去的代理，方向还没进台账。
+ *
+ * 用户要的是门禁不是提醒：方向没写进花名册，下一次派发就过不去。派出去那一刻
+ * 记名字，`team_roster append` 写到这个名字就销账——不写到就一直挂着。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} name - the agent just dispatched.
+ */
+export function noteDirectionPending (snap, name) {
+  if (!snap || typeof name !== 'string' || name.trim() === '') return
+  if (!Array.isArray(snap.pendingDirections)) snap.pendingDirections = []
+  const target = name.trim()
+  if (!snap.pendingDirections.includes(target)) snap.pendingDirections.push(target)
+}
+
+/**
+ * @param {object} snap - the session snapshot.
+ * @returns {string[]} dispatched agents whose direction is not on the roster.
+ */
+export function pendingDirections (snap) {
+  return snap && Array.isArray(snap.pendingDirections) ? snap.pendingDirections : []
+}
+
+/**
+ * @param {object} snap - the session snapshot.
+ * @param {string} name - the agent whose direction was just recorded.
+ */
+export function clearDirectionPending (snap, name) {
+  if (!snap || !Array.isArray(snap.pendingDirections)) return
+  const target = typeof name === 'string' ? name.trim() : ''
+  if (target === '') {
+    snap.pendingDirections = []
+    return
+  }
+  snap.pendingDirections = snap.pendingDirections.filter((entry) => entry !== target)
+}
+
+/**
+ * 记下「本 turn 跟哪个代理说过话」。
+ *
+ * 方向合并的前置条件：被合并的那个要先把干过什么、进度、近况、结果交给留下的
+ * 那个。插件读不到消息正文，但能核对「这一轮到底有没有跟它说话」——没有就是
+ * 没转接，合并等于把活凭空丢掉。
+ *
+ * @param {object} snap - the session snapshot.
+ * @param {string} name - the agent that was messaged.
+ */
 export function noteRosterMatch (snap, names) {
   if (!snap) return
   snap.rosterMatchTurn = snap.turn

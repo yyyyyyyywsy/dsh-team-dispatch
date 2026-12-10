@@ -39,6 +39,7 @@ export const CODE = Object.freeze({
   TEAM_CAP_REACHED: 'TEAM_CAP_REACHED',
   PREFLIGHT_REQUIRED: 'TEAM_PREFLIGHT_REQUIRED',
   REQUIREMENTS_REQUIRED: 'TEAM_REQUIREMENTS_REQUIRED',
+  DIRECTION_REQUIRED: 'TEAM_DIRECTION_REQUIRED',
   COLD_START: 'TEAM_COLD_START',
 })
 
@@ -307,9 +308,39 @@ export function subagentSection () {
  * @param {boolean} [options.pollGuard] - 子代理在跑时是否拦轮询。
  * @returns {string} the section body.
  */
+/**
+ * 每个代理在做什么。
+ *
+ * 这张表是用户要的「派发前把台账里每个子代理对应的方向注入上下文」。它跟面板
+ * 读的是同一份台账（同一个文件、同一个 `scope` 字段），所以两边不可能各说一套。
+ *
+ * 只放前 8 行：花名册能长到几百行，全塞进 prompt 会把真正要看的规则挤到后面，
+ * 而且方向和人数越多越该合并——表太长本身就是「该合并了」的信号，不是要全看。
+ *
+ * @param {object[]} [directions] - `{ name, scope }` rows.
+ * @returns {string} the block, or '' when the roster is empty.
+ */
+function directionsSection (directions) {
+  const rows = Array.isArray(directions) ? directions : []
+  const live = rows.filter((row) => row && typeof row.name === 'string' && row.name !== '').slice(0, 8)
+  if (live.length === 0) return ''
+  return [
+    '## 每个代理在做什么',
+    ...live.map((row) => {
+      const scope = typeof row.scope === 'string' && row.scope.trim() !== '' ? row.scope.trim() : '（还没有方向，先 append 写一句）'
+      return `- ${row.name}：${scope}`
+    }),
+    '派新的活之前先对一遍这张表：同方向的活归给已经在跑的那个人，别为了同一类事再开一个。',
+    '方向变多了要合并：先让被合并的那个用 send_message 把干过的活、进度、近况、结果交代给留下的那个，',
+    '再 team_roster action=merge；合并完给空出来的代理 action=append 一个新方向，它才算真的在做事。',
+    '派完不写方向，下一个 spawn 会被 TEAM_DIRECTION_REQUIRED 挡住。',
+  ].join('\n')
+}
+
 export function buildProtocolText ({
   reusePolicy,
   teamCap,
+  directions,
   redispatch,
   resume,
   rescueAttempts,
@@ -377,6 +408,8 @@ export function buildProtocolText ({
     : ''
   const gateLine = requirementGateSection(requirementGate)
   const tail = gateLine === '' ? '' : `\n${gateLine}`
+  const directionBlock = directionsSection(directions)
+  if (directionBlock !== '') blocks.push(directionBlock)
   blocks.push(`## 本会话的上限\n${cap}；超过之后放行并记账，那是防死锁，不是许可。${teamCapLine}${tail}`)
   return blocks.join('\n\n')
 }

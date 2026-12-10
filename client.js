@@ -77,6 +77,8 @@ window.__ModuleLoader__.load({
       'panel.reusePolicyDesc': '这个对话里派发时怎么挑人',
       'panel.teamCap': '团队数量上限',
       'panel.teamCapDesc': '这个对话最多派几个代理，同一方向的活归给同一个',
+      'panel.directions': '每个代理在做什么',
+      'panel.directionEmpty': '还没有方向，派完记得 append',
       'panel.cap.6': '最多 6 个',
       'panel.cap.12': '最多 12 个（默认）',
       'panel.cap.24': '最多 24 个',
@@ -277,6 +279,8 @@ window.__ModuleLoader__.load({
       'panel.reusePolicyDesc': 'How dispatch picks people in this conversation',
       'panel.teamCap': 'Team size cap',
       'panel.teamCapDesc': 'How many agents this conversation may field, one per direction',
+      'panel.directions': 'What each agent is doing',
+      'panel.directionEmpty': 'No direction yet — append one after the spawn',
       'panel.cap.6': 'Up to 6',
       'panel.cap.12': 'Up to 12 (default)',
       'panel.cap.24': 'Up to 24',
@@ -1775,6 +1779,43 @@ window.__ModuleLoader__.load({
         item('followModel', 'panel.followModel', 'panel.followModelDesc', followModel, () => setOwn({ followMainModel: !followModel }), canWrite),
         item('goal', 'panel.goal', 'panel.goalDesc', goal, () => setOwn({ subagentGoalMode: !goal }), canWrite),
         item('subject', 'panel.subject', 'panel.subjectDesc', subject, () => setOwn({ meaningfulSubject: !subject }), canWrite),
+        // 每个子代理在做什么。跟系统提示里注入的是同一份台账（同一个文件、同一个
+        // scope 字段），所以面板和 prompt 不可能各说一套。用户要「风格和已有的
+        // ui 显示一样」，这里直接复用面板已有的分组与行样式，不新造控件。
+        //
+        // 只列最新一行：同一个名字会有多行历史（append-only），面板要回答的是
+        // 「它现在干什么」，不是流水账。
+        ...(() => {
+          if (!(store.roster instanceof Map) || store.roster.size === 0) return []
+          const rows = []
+          for (const [name, history] of store.roster) {
+            if (rows.length >= 12) break
+            const last = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null
+            const scope = last && typeof last.scope === 'string' ? last.scope.trim() : ''
+            rows.push(react.createElement(
+              'div',
+              { key: `dir-${name}`, className: 'td-panel__row', title: scope },
+              react.createElement(
+                'div',
+                { className: 'td-panel__label' },
+                react.createElement('span', null, name),
+                react.createElement('span', { className: 'td-panel__sub' }, scope === '' ? t('panel.directionEmpty') : scope),
+              ),
+            ))
+          }
+          return [
+            react.createElement(
+              'div',
+              { key: 'dir-group', className: 'td-panel__group' },
+              react.createElement(
+                'div',
+                { className: 'td-panel__grouphead' },
+                react.createElement('span', { className: 'td-panel__grouplabel' }, t('panel.directions')),
+              ),
+              ...rows,
+            ),
+          ]
+        })(),
         ...(store.writeError !== ''
           ? [react.createElement('div', { key: 'err', className: 'td-panel__error' }, `${t('panel.saveFailed')}: ${store.writeError}`)]
           : []),

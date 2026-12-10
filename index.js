@@ -85,6 +85,8 @@ import {
   toolName,
   noteSpawn,
   noteReuseWake,
+  noteWoke,
+  noteDirectionPending,
 } from './src/state.js'
 import {
   BOARD_CREATE,
@@ -1003,6 +1005,7 @@ export function apply (ctx, rawConfig) {
               purgeNudges: live.autoPurgeCompleted !== false && live.purgeTiming !== 'off',
               maxBlockedPerTurn: live.maxBlockedPerTurn,
               teamCap: live.teamCap,
+              directions: rosterRows(live.rosterPath).map(({ name, scope }) => ({ name, scope })),
               requirements: book,
               notesBook: own && encodeBook(own),
               requirementNudge: live.requirementNudge !== false,
@@ -1277,6 +1280,10 @@ export function apply (ctx, rawConfig) {
           // 派出去一个就记一个。团队上限数的是累计值，不是当前并发：要防的是
           // 流水线（跑完一个换一个，并发永远是 1），不是并行。
           noteSpawn(snap)
+          // 派完必须当场把方向写进台账：台账同一份数据喂系统提示和面板，不写
+          // 两处都看不见它，下一个 spawn 会被 Gate 4.7 挡回来。
+          const spawnedName = typeof args.name === 'string' ? args.name.trim() : ''
+          if (spawnedName !== '') noteDirectionPending(snap, spawnedName)
         }
         // 第二道复用闸门（看过花名册却还是新开）现在只有一个出口：显式放弃
         // （team_roster action=skip）。以前是「拦一次就放行」，模型什么都不说也能
@@ -1395,6 +1402,12 @@ export function apply (ctx, rawConfig) {
       // 只认成功：失败的那次还会再被拦，它自己会看到 unavailable 的错误。
       if (tool === 'send_message' && (result === null || typeof result !== 'object' || result.isError !== true)) {
         noteReuseWake(snap)
+        // 同一次成功也给方向门禁用：把哪个老代理叫起来，就等于跟它说过话。
+        // 合并方向前要求「先交代给留下的那个」，那道核对读的就是这里记下的名字。
+        const wokeArgs = readArguments(exec)
+        const wokeName = [wokeArgs?.agent, wokeArgs?.to, wokeArgs?.name]
+          .find((value) => typeof value === 'string' && value.trim() !== '')
+        if (wokeName !== undefined) noteWoke(snap, wokeName.trim())
       }
 
       // A board call that fails as "unknown tool" is the other proof that the

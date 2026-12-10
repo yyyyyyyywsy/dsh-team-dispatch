@@ -236,6 +236,65 @@ export function appendRoster ({ path, backupDir, record }) {
 }
 
 /**
+ * 合并两个方向。
+ *
+ * 后期方向变多元时，相近的两个该收成一个：留下的那个接手被合并方干过什么、
+ * 进度、近况、结果，空出来的那个去做新方向。台账要跟着动——不然面板上还挂着
+ * 两个方向，主代理下一轮又照着旧台账派活。
+ *
+ * 写两行而不是改一行：花名册是 append-only 的流水，改历史行会在下一次读取时
+ * 被手改格式、多一列、漏一列这些情况咬到。同样一个名字多行，读取侧按最后一行
+ * 算最新状态（`rosterRows` 与面板都是这么解释的）。
+ *
+ * @param {object} input
+ * @param {string} input.path - absolute roster path.
+ * @param {string} input.backupDir - where to copy the file before writing.
+ * @param {string} input.from - 被合并掉的代理。
+ * @param {string} input.into - 留下的代理。
+ * @param {string} input.scope - 合并后的方向描述。
+ * @param {string} input.note - 这次转接交代了什么。
+ * @param {string} [input.used] - timestamp override.
+ * @returns {{ok: boolean, error?: string, rows?: object[]}}
+ */
+export function mergeRoster ({ path, backupDir, from, into, scope, note, used }) {
+  const source = typeof from === 'string' ? from.trim() : ''
+  const target = typeof into === 'string' ? into.trim() : ''
+  if (source === '' || target === '') return { ok: false, error: 'need-names' }
+  if (source === target) return { ok: false, error: 'self-merge' }
+  const records = readRoster(path).records
+  if (!records.some((record) => record.name === target)) return { ok: false, error: 'no-survivor' }
+  if (!records.some((record) => record.name === source)) return { ok: false, error: 'no-source' }
+  const mergedScope = typeof scope === 'string' && scope.trim() !== '' ? scope.trim() : ''
+  const handover = typeof note === 'string' && note.trim() !== '' ? note.trim() : ''
+  if (mergedScope === '') return { ok: false, error: 'need-scope' }
+  if (handover === '') return { ok: false, error: 'need-note' }
+
+  const survivor = appendRoster({
+    path,
+    backupDir,
+    record: {
+      name: target,
+      scope: mergedScope,
+      done: `并入 ${source}：${handover}`,
+      artifact: '',
+      used,
+    },
+  })
+  const retired = appendRoster({
+    path,
+    backupDir,
+    record: {
+      name: source,
+      scope: `已并入 ${target}`,
+      done: `转交给 ${target}：${handover}`,
+      artifact: '',
+      used,
+    },
+  })
+  return { ok: true, rows: [survivor, retired] }
+}
+
+/**
  * The roster service used by the tool and by the protocol text.
  *
  * @param {{path: () => string, backupDir: () => string}} paths - resolved config accessors.
@@ -264,6 +323,16 @@ export function createRoster (paths) {
         line: result.line,
         hint: '已登记。下次新会话开工先 list 或 match，别当第一次。',
       }
+    },
+    merge (payload) {
+      return mergeRoster({
+        path: paths.path(),
+        backupDir: paths.backupDir(),
+        from: payload && payload.from,
+        into: payload && payload.into,
+        scope: payload && payload.scope,
+        note: payload && payload.note,
+      })
     },
     match (query, limit) {
       const result = readRoster(paths.path())

@@ -11,7 +11,7 @@
 
 import { CODE, SERIAL_REASONS, SERIAL_REASON_CODES } from './protocol.js'
 import { decideSerialAck } from './guard.js'
-import { noteRosterMatch, noteReuseSkip, sessionKey as resolveSessionKey, taskStats } from './state.js'
+import { clearDirectionPending, noteRosterMatch, noteReuseSkip, sessionKey as resolveSessionKey, taskStats, wokeThisTurn } from './state.js'
 import { addRequirement, appendToRequirement, deleteRequirement, findSimilar, parseBook, parseEntryLine, requirementStats, REQ_KINDS, REQ_SCOPES, setRequirementStatus, syncRequirements, visibleRequirements } from './requirements.js'
 
 const SERIAL_ACK = 'team_serial_ack'
@@ -113,12 +113,16 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'append', 'match', 'skip'],
+          enum: ['list', 'append', 'match', 'skip', 'merge'],
           description: 'What to do with the roster. skip records why you are not reusing an overlapping agent; it is what lets a new spawn through.',
+        },
+        into: {
+          type: 'string',
+          description: 'For merge: the agent that keeps the direction. It must have been sent the handover this turn.',
         },
         query: {
           type: 'string',
-          description: 'For match: the task description or its key words.',
+          description: 'For match: the task description or its key words. For skip: why the candidates do not fit. For merge: the merged direction and what was handed over.',
         },
         limit: {
           type: 'number',
@@ -169,7 +173,62 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
           taskBoard: taskStats(store.snapshotFor(key)).created,
           reason: typeof args.name === 'string' ? args.name : '',
         }, cfg)
+        clearDirectionPending(store.snapshotFor(key), args.name)
         return result
+      }
+      if (action === 'merge') {
+        const into = typeof args.into === 'string' ? args.into.trim() : ''
+        const from = typeof args.name === 'string' ? args.name.trim() : ''
+        if (into === '' || from === '') {
+          return {
+            ok: false,
+            error: 'need-names',
+            reason: 'team_roster action=merge 要带 name（被合并掉的代理）和 into（留下的那个）。',
+          }
+        }
+        // 转接必须先真的发生过。插件读不到消息正文，但能核对「这一轮有没有跟留下
+        // 的那个说过话」——没说过就合并，等于把被合并方的活和进度凭空丢掉。
+        if (!wokeThisTurn(store.snapshotFor(key)).includes(into)) {
+          return {
+            ok: false,
+            error: 'need-handover',
+            reason: [
+              `合并会让 ${from} 干的活和进度凭空消失，这个插件不替你许愿。`,
+              `下一步：先用 send_message 把 ${from} 干过什么、进度、近况、结果发给 ${into}，`,
+              '发成功了再回来调 team_roster action=merge，带上合并后的方向和这次转接的摘要。',
+            ].join(''),
+          }
+        }
+        const merged = roster.merge({
+          from,
+          into,
+          scope: typeof args.scope === 'string' ? args.scope : '',
+          note: typeof args.query === 'string' ? args.query : '',
+        })
+        if (merged.ok !== true) {
+          const why = {
+            'self-merge': '不能把方向并给自己，换一个留下的代理。',
+            'no-survivor': `花名册里查不到 ${into}，先 append 登记它。`,
+            'no-source': `花名册里查不到 ${from}，先 append 登记它。`,
+            'need-scope': '要带 scope 写合并后的方向，否则台账上两个方向还是一团。',
+            'need-note': '要在 query 里写这次转接交代了什么，下一轮照着接。',
+          }[merged.error] ?? '合并没成，先 list 看一眼花名册现状。'
+          return { ok: false, error: merged.error, reason: why }
+        }
+        ledger({
+          session: key,
+          turn: store.snapshotFor(key).turn,
+          event: 'roster_merge',
+          tool: ROSTER,
+          taskBoard: taskStats(store.snapshotFor(key)).created,
+          reason: `${from}->${into}`,
+        }, cfg)
+        return {
+          ok: true,
+          merged: { from, into },
+          rows: merged.rows,
+          hint: `${from} 空出来了。下一步用 team_roster action=append 给它记一个新方向，再派它去做——空着的名额不写方向，面板和注入都看不见它。`,
+        }
       }
       if (action === 'match') {
         const result = roster.match(args.query, args.limit)
