@@ -106,9 +106,10 @@ export function reuseSection (policy) {
 派发前先 team_roster action=match 或 list 读花名册；职责范围重叠必须用 send_message 唤醒老代理，
 并在消息里补"上次之后发生了什么"。说不出"为什么不派给它"，就是该复用没复用。
 派完当场 team_roster action=append 登记：代理名 | 职责范围 | 干过什么 | 产物路径 | 时间。
-这一条有两道闸门，都不认"我心里想过了"：没查花名册就 spawn 会被拒（TEAM_REUSE_REQUIRED）；
-查了、候选也命中了、却还是新开一个，同样会被拒一次——那一次要么改成 send_message 唤醒候选，
-要么把"为什么这些候选都不合适"写进回复里再派。第二道只拦一次，写清楚就放行。`
+两道闸门都不认"我心里想过了"：没查花名册就 spawn 会被拒（TEAM_REUSE_REQUIRED）；查了、候选也命中了、
+却还是新开一个，同样会被拒。第二道只有一个出口：send_message 唤醒候选，或 team_roster action=skip
+query="为什么这些候选都不合适" 把理由写成一条记录——只写进回复不算，插件读不到回复正文。
+花名册跨会话，send_message 不跨：只有当前会话树里真能唤醒的候选才作数。`
 }
 
 /**

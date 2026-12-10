@@ -116,6 +116,11 @@ function emptySnapshot () {
     // 拦第二次就等于禁止新开，而新开是正当的——模型说不清理由才是问题，
     // 所以做法是逼它显式承认一次，不是永久禁止。
     reuseForcedTurn: -1,
+    // 本 turn 已经显式放弃复用（team_roster action=skip query="为什么"）。
+    // 「拦过一次就放行」等于拦一次就完事——模型什么都不说也能过去，用户说的
+    // 「卡的不严」正是这个。所以真正的出口只有一个：要么唤醒老代理，要么把
+    // 「为什么这些候选都不合适」写成一条可核对的记录。
+    reuseSkipTurn: -1,
     // 派发前检查：开了 preflightCheck 时，同一 turn 里必须先把任务读回来
     // 核对过一次，否则 decideSpawn 不放行。
     preflightTurn: -1,
@@ -284,27 +289,27 @@ export function rosterMatchThisTurn (snap) {
 }
 
 /**
- * 记下「本 turn 已经因为没复用被拦过一次」。
+ * 记下「本 turn 已经显式放弃复用」。
  *
- * 只拦一次是刻意的：新开子代理本来就允许，模型说不出理由才是问题。拦满一次
- * 就放行，等于逼它把「为什么不派给它」写进回复里，而不是逼它永远不能新开。
+ * 这是复用闸门唯一的正当出口。以前出口是「拦过一次就放行」，等于模型什么都
+ * 不用说也能新开，用户的原话是「根本卡的不严」。
  *
  * @param {object} snap - the session snapshot.
  */
-export function noteReuseForced (snap) {
+export function noteReuseSkip (snap) {
   if (!snap) return
-  snap.reuseForcedTurn = snap.turn
+  snap.reuseSkipTurn = snap.turn
 }
 
 /**
- * 本 turn 是否已经为「有候选却新开」被拦过一次。
+ * 本 turn 是否显式放弃过复用。
  *
  * @param {object} snap - the session snapshot.
  * @returns {boolean}
  */
-export function reuseForcedThisTurn (snap) {
-  if (!snap || !Number.isFinite(snap.reuseForcedTurn)) return false
-  return snap.reuseForcedTurn >= 0 && snap.reuseForcedTurn === snap.turn
+export function reuseSkipThisTurn (snap) {
+  if (!snap || !Number.isFinite(snap.reuseSkipTurn)) return false
+  return snap.reuseSkipTurn >= 0 && snap.reuseSkipTurn === snap.turn
 }
 
 /**

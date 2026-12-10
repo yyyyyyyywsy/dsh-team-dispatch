@@ -13,7 +13,7 @@
  */
 
 import { CODE, SERIAL_REASONS } from './protocol.js'
-import { dispatchedTasks, noteReuseForced, preflightThisTurn, reuseForcedThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
+import { dispatchedTasks, preflightThisTurn, reuseSkipThisTurn, rosterMatchThisTurn, runningChildren, taskStats } from './state.js'
 
 /**
  * A deny decision, in the exact shape `tools/pre-execute` expects.
@@ -202,10 +202,13 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
   // 看过」，模型随手 match 一次就绕过去了——这就是用户说的「根本卡的不严」：闸门
   // 验的是动作，不是结论。这一道看结论：本 turn 咨询到的候选里，只要有一个的职责
   // 范围跟这次任务真重叠，就必须先说明为什么不用它。
-  // 只拦一次（reuseForcedTurn）：新开本身合法，说不出理由才是问题，永久拦等于
-  // 禁止新开。拦第二次没有信息增量，只会烧 turn。
+  //
+  // 出口只有一个：显式放弃（team_roster action=skip query="为什么"），或者真的
+  // 唤醒了一个。以前出口是「拦过一次就放行」，模型什么都不用说也能过——用户
+  // 说的「卡的不严」正是这个。理由要写成一条可核对的记录，不是回复里的一句话，
+  // 因为插件读不到回复正文。
   if (cfg.reusePolicy !== 'new' && Array.isArray(roster) && roster.length > 0 &&
-      rosterMatchThisTurn(snap) && !reuseForcedThisTurn(snap)) {
+      rosterMatchThisTurn(snap) && !reuseSkipThisTurn(snap)) {
     const named = roster.slice(0, 5).map((record) => {
       const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
       const scope = record && typeof record.scope === 'string' ? record.scope.trim() : ''
@@ -219,8 +222,8 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
         `这次要派的活跟老代理 ${named.join('、')} 的职责范围重叠，${tool} 被拒绝。`,
         '下一步二选一，不要含糊过去：',
         `① 用 send_message 唤醒 ${named[0]} 接着做，消息里补「上次之后发生了什么 / 卡在哪 / 下一步做什么」；`,
-        '② 确实要新开，就先把理由写进这一轮的回复里（为什么这些候选都不合适），',
-        '再派一次——本 turn 只拦这一次，写清楚就放行。',
+        '② 确实要新开，就调 team_roster action=skip query="为什么这些候选都不合适"，把理由写成一条记录，',
+        '再派一次——本 turn 记过就放行。只写进回复不算，插件读不到回复正文。',
         '新开一个从零调研的代理，等于把老代理已经踩过的坑重新踩一遍，这是这条规则要防的浪费。',
       ].join(''),
       owner,

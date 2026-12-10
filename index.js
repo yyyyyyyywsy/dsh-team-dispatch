@@ -75,7 +75,6 @@ import {
   takeResumePending,
   noteChildStart,
   noteChildEnd,
-  noteReuseForced,
   takeStaleChildren,
   forgetStaleChild,
   applyChildActivity,
@@ -1212,9 +1211,16 @@ export function apply (ctx, rawConfig) {
         // did not put anyone to work, and counting it would suppress the
         // "tasks left open" reminder for the rest of the turn.
         if (decision.kind !== 'deny') snap.lastSpawnTurn = snap.turn
-        // 第二道复用闸门（看过花名册却还是新开）只拦一次，拦过就记戳，
-        // 不然模型写完理由再派还是被拦，那是在逼它永远不能新开。
-        if (decision.kind === 'deny' && decision.forced === true) noteReuseForced(snap)
+        // 第二道复用闸门（看过花名册却还是新开）现在只有一个出口：显式放弃
+        // （team_roster action=skip）。以前是「拦一次就放行」，模型什么都不说也能
+        // 过——用户说的「卡的不严」就是它。所以这里不再记「已拦过一次」的戳。
+        if (decision.kind === 'deny' && decision.forced === true) {
+          ledger({
+            session: key, turn: snap.turn, step: exec?.step, event: 'reuse_blocked',
+            tool, taskBoard: taskStats(snap).created, code: decision.code,
+            reason: reuseCandidates.map((record) => record?.name ?? '').filter((name) => name !== '').join(','),
+          })
+        }
         if (decision.kind === 'deny') {
           // `warn` mode never blocks: it records what would have been refused,
           // which is how the user measures the rule before trusting it.

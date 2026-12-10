@@ -11,7 +11,7 @@
 
 import { CODE, SERIAL_REASONS, SERIAL_REASON_CODES } from './protocol.js'
 import { decideSerialAck } from './guard.js'
-import { noteRosterMatch, sessionKey as resolveSessionKey, taskStats } from './state.js'
+import { noteRosterMatch, noteReuseSkip, sessionKey as resolveSessionKey, taskStats } from './state.js'
 import { addRequirement, appendToRequirement, deleteRequirement, findSimilar, parseBook, parseEntryLine, requirementStats, REQ_KINDS, REQ_SCOPES, setRequirementStatus, syncRequirements, visibleRequirements } from './requirements.js'
 
 const SERIAL_ACK = 'team_serial_ack'
@@ -104,6 +104,7 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
       'because list_agents sees only the current session tree.',
       'list: every recorded agent. match: the records whose responsibility scope overlaps the given query, best first —',
       'an overlapping record MUST be reused with send_message instead of spawning a new agent.',
+      'skip: give up reuse for this turn and record why — the only way past the reuse gate when a candidate overlaps.',
       'append: record one agent right after you dispatch it (name | scope | what it did | artifact | time).',
     ].join(' '),
     parameters: {
@@ -112,8 +113,8 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
       properties: {
         action: {
           type: 'string',
-          enum: ['list', 'append', 'match'],
-          description: 'What to do with the roster.',
+          enum: ['list', 'append', 'match', 'skip'],
+          description: 'What to do with the roster. skip records why you are not reusing an overlapping agent; it is what lets a new spawn through.',
         },
         query: {
           type: 'string',
@@ -184,6 +185,28 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
           reason: `query=${typeof args.query === 'string' ? args.query.slice(0, 120) : ''} hits=${result.count}`,
         }, cfg)
         return result
+      }
+      if (action === 'skip') {
+        // 复用闸门唯一的正当出口：把「为什么这些候选都不合适」写成一条记录。
+        // 只写进回复不算——插件读不到回复正文，那样等于没有出口或者没有闸门。
+        const why = typeof args.query === 'string' ? args.query.trim() : ''
+        if (why === '') {
+          return {
+            ok: false,
+            error: 'empty-reason',
+            reason: 'team_roster action=skip 要带 query 写清为什么这些候选都不合适；空理由不算放弃。',
+          }
+        }
+        noteReuseSkip(store.snapshotFor(key))
+        ledger({
+          session: key,
+          turn: store.snapshotFor(key).turn,
+          event: 'roster_skip',
+          tool: ROSTER,
+          taskBoard: taskStats(store.snapshotFor(key)).created,
+          reason: why.slice(0, 200),
+        }, cfg)
+        return { ok: true, skipped: true, reason: why, hint: '本 turn 记过了，再派一次就放行。' }
       }
       return roster.list()
     },
