@@ -430,6 +430,53 @@ function userSigOf (messages) {
 }
 
 /**
+ * 最后一条真人消息的正文。content 既可能是字符串，也可能是 text 块数组。
+ *
+ * @param {unknown} messages - payload.messages。
+ * @returns {string} 正文，没有用户消息时是空串。
+ */
+function lastHumanText (messages) {
+  if (!Array.isArray(messages)) return ''
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (!message || typeof message !== 'object') continue
+    if (!isHumanMessage(message)) continue
+    const content = message.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) return ''
+    return content
+      .filter((block) => block && typeof block === 'object' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('')
+  }
+  return ''
+}
+
+// 明确的续接语。「继续」这句话不带新要求，以前每一条真人消息都算插话，
+// 模型为了解锁只能把它当需求记一条，清单上就多一行「继续」——用户看到的是
+// 「我又没说什么，怎么清单里多了一条」。只认这份白名单，拿不准的一律当有要求：
+// 判错的方向是「多记一条」，不是「漏记一条」。
+const BARE_CONTINUATIONS = new Set([
+  '继续', '继续吧', '继续做', '继续干', '接着', '接着做', '接着来', '往下', '往下做', '往下走',
+  '好', '好的', '好滴', '行', '可以', '嗯', '嗯嗯', '收到', '知道了', '对的', '是的', '没问题',
+  'ok', 'okay', 'go', 'goon', 'continue', 'next', 'nextstep',
+])
+
+/**
+ * 这条用户消息是不是「只是叫我继续」。
+ *
+ * @param {unknown} messages - payload.messages。
+ * @returns {boolean} true 表示不带新要求，不该逼模型往清单里写一条。
+ */
+function isBareContinuation (messages) {
+  const text = lastHumanText(messages).trim().toLowerCase()
+  if (text === '') return false
+  const bare = text.replace(/[\s。，、！？.,!?~…·]+/gu, '')
+  if (bare === '' || bare.length > 8) return false
+  return BARE_CONTINUATIONS.has(bare)
+}
+
+/**
  * The visible half of the protocol section.
  *
  * The section is prompt text, and prompt text produces no row the reader can
@@ -2107,7 +2154,9 @@ export function apply (ctx, rawConfig) {
         if (presenceWhy === 'user') snap.presenceUserSig = userSig
         // 插话就把「这次的要求还没写」立起来。写成标记而不是当场读文件：
         // 这一刻模型还没动手，清单里有没有新要求得等它自己写。
-        if (userSpoke) snap.requirementPending = true
+        // 只有「继续 / 好 / 可以」这类续接语不算插话——它没带新要求，
+        // 逼模型为它写一条，清单上就多出一行谁也没提过的条目。
+        if (userSpoke && !isBareContinuation(payload?.messages)) snap.requirementPending = true
         notices.push(presenceNotice(live, mode, dispatch, presenceWhy, live.requirementTracking === false ? undefined : requirements.read(key)))
         ledger({
           session: key, turn: snap.turn, event: 'nudge',
