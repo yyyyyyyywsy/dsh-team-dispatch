@@ -1195,7 +1195,7 @@ export function apply (ctx, rawConfig) {
           : typeof args.prompt === 'string' ? args.prompt.slice(0, 300) : ''
         const reuseCandidates = live.reusePolicy === 'new' || spawnText === ''
           ? []
-          : roster.match(spawnText, 5).records
+          : await reachableOnly(roster.match(spawnText, 5).records, exec)
         // 需求清单写过没有，读磁盘算。只认内存戳的话，snapshot 被淘汰或换进程
         // （headless 每轮新进程）都会重新拦一次，「一个会话只拦一次」就废了。
         const seededNow = snap.requirementSeeded === true || requirementStats(requirements.read(key)).recorded > 0
@@ -1500,6 +1500,48 @@ export function apply (ctx, rawConfig) {
       // Fall through to the id.
     }
     return ''
+  }
+
+  /**
+   * 只留下这个会话树里真能唤醒的候选。
+   *
+   * 花名册是跨会话的，`send_message` 不是——它只认当前会话树里的 agent。于是
+   * 「复用优先」拿花名册记录当必须唤醒的候选时是条死路：闸门要求 send_message
+   * 唤醒老代理，一唤就报 `subagent "x" is unavailable`（跨会话），模型只能新开，
+   * 又被拦一次。用户看到的就是「一直在派、根本不复用」。
+   *
+   * 所以候选先按可达性过滤：唤不醒的不能当「必须复用」的理由。过滤掉它们不等于
+   * 放行——真能唤醒的重叠候选照样拦，只是不再拿一个叫不应的名字去逼模型。
+   *
+   * 名单读不到时原样返回。把读失败当成「一个都唤不醒」会让闸门整条失效，
+   * 那种误判比不拦更贵。
+   *
+   * @param {object[]} records - 花名册命中的记录。
+   * @param {object} exec - 这次工具调用，用来定位调用方的会话树。
+   * @returns {Promise<object[]>} 仍然作为候选的记录。
+   */
+  const reachableOnly = async (records, exec) => {
+    if (!Array.isArray(records) || records.length === 0) return []
+    try {
+      const subagents = ctx.get('subagents')
+      const rootId = typeof exec?.agent?.id === 'string' ? exec.agent.id : ''
+      if (!subagents || typeof subagents.listDescendants !== 'function' || rootId === '') return records
+      const rows = await subagents.listDescendants(rootId, undefined)
+      if (!Array.isArray(rows)) return records
+      const live = new Set()
+      for (const row of rows) {
+        if (!row || row.kind !== 'child') continue
+        // 行上自带名字时直接用：那是宿主当场给的，比再回查 agent 对象可靠。
+        const own = typeof row.name === 'string' && row.name !== '' ? row.name : childLabelOf(row.id)
+        if (own !== '') live.add(own)
+      }
+      // 名单读到了、就是空的，那是确定性事实：这棵树里一个都唤不醒，候选全砍。
+      // 别在这里回退成「全留着」——用户撞见的正是这个：新会话花名册里一堆跨会话
+      // 记录，闸门逼它去 send_message，换来 subagent "x" is unavailable，只能新派。
+      return records.filter((record) => record && typeof record.name === 'string' && live.has(record.name))
+    } catch {
+      return records
+    }
   }
 
   /**

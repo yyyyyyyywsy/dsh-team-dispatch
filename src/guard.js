@@ -169,13 +169,16 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
     }
   }
 
-  if (taskStats(snap).created > 0) {
-    return { kind: 'allow', event: 'allow', reason: 'task-board-present', owner }
-  }
   // Gate 5 — 复用优先。这条以前只是 prompt 里的一句话：台账 72 次 dispatch 只有
   // 5 次 roster_hit，说明「先看花名册」全靠自觉。它只在调用方真给了候选时才拦：
-  // 没有候选就不知道有老代理可复用，在那里拒绝等于拦住诚实的派发。index.js 目前
-  // 不传 roster，所以这一版的行为与今天逐字节一致。
+  // 没有候选就不知道有老代理可复用，在那里拒绝等于拦住诚实的派发。
+  //
+  // 这一段必须排在「板子上已经有任务」那道放行之前。原来那句提前 return 写在
+  // 这里，而 spawn 前建任务是硬门槛——走到 spawn 时 created 必然大于 0，于是
+  // 每次都从那一行放行，下面两道复用闸门一次都执行不到。台账 11000+ 行里
+  // TEAM_REUSE_REQUIRED 出现 0 次、allow 的 reason 只有 task-board-present 和
+  // board-unavailable，就是这个提前返回造成的：整条规则是死代码。
+  // 两道闸门判的是「要不要复用」，跟「板子上有没有任务」没有关系，不该被它短路。
   if (Array.isArray(roster) && roster.length > 0 && cfg.reusePolicy !== 'new' && !rosterMatchThisTurn(snap)) {
     const named = roster.slice(0, 5).map((record) => {
       const name = record && typeof record.name === 'string' && record.name !== '' ? record.name : '(未命名)'
@@ -235,6 +238,13 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
       reason: `over-cap:${snap.deniedInTurn}`,
       owner,
     }
+  }
+  // 板子上已经有任务 = 「先建任务再派活」这条已经满足。放行写在两道复用闸门
+  // 之后：它们判的是「要不要复用」，跟板子上有没有任务没关系。原来这一句在
+  // 闸门之前，而 spawn 前建任务是硬门槛，于是它每次都短路掉下面两道，整条
+  // 复用规则成了死代码。
+  if (taskStats(snap).created > 0) {
+    return { kind: 'allow', event: 'allow', reason: 'task-board-present', owner }
   }
   return {
     kind: 'deny',
