@@ -315,8 +315,8 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
       properties: {
         action: {
           type: 'string',
-          enum: ['add', 'sync', 'list', 'done', 'start', 'reopen', 'delete'],
-          description: 'What to do with the requirement list. start marks one item in_progress before you work on it; done marks it finished. Neither applies to a constraint or a direction: they are never finished, only obsolete — delete those instead.',
+          enum: ['add', 'sync', 'list', 'done', 'start', 'wait', 'reopen', 'delete'],
+          description: 'What to do with the requirement list. start marks one item in_progress before you work on it; wait marks it as blocked on the user (he must log in, install something, plug in the device, or decide) — a waiting item is shown but does not hold the turn open; done marks it finished. None of these apply to a constraint or a direction: they are never finished, only obsolete — delete those instead.',
         },
         text: {
           type: 'string',
@@ -406,7 +406,7 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
         return reply(result.book ?? result, {})
       }
 
-      if (action === 'done' || action === 'start' || action === 'reopen') {
+      if (action === 'done' || action === 'start' || action === 'wait' || action === 'reopen') {
         // 约束和方向没有「做完」这一档（req-149）。一句「只能离线」不会因为
         // 代码写完了就不成立，标成 done 只会让下一轮真需要它的时候找不到。
         // 它们的出口只有 delete：「过时了 / 当初就写错了」。
@@ -422,7 +422,12 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
         }
         // start 是「接了，还没交」。三态的意义就在于别把在办的说成做完，
         // 也别让一条活挂在那儿谁都看不出有没有人跟。
-        const next = action === 'done' ? 'done' : (action === 'start' ? 'in_progress' : 'open')
+        // wait 是「卡在用户身上」：他得登录、装依赖、把设备接上、或者拍板。
+        // 这一档不算欠账，所以收尾门不再拦它——再拦也只是让模型空转，
+        // 它手里没有用户的答案，变不出答案来。
+        const next = action === 'done'
+          ? 'done'
+          : (action === 'start' ? 'in_progress' : (action === 'wait' ? 'waiting' : 'open'))
         const result = setRequirementStatus(book, args.id, next)
         if (result.error) return missing(args.id)
         return reply(result.book, {})

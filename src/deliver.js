@@ -59,6 +59,11 @@ export function deliverObjection ({ openRequirements, openNotes, background, blo
     lines.push('做完一条就 team_requirement action=done id=<条目 id>；'
       + '过时的、写错了的约束和方向用 team_requirement action=delete id=<条目 id> 删掉。'
       + '清单没清空之前不许说「都做完了」。')
+    // 卡在用户身上的那条不是「再使劲就能做完」的活。不说这一句，模型只会
+    // 反复重试同一件它根本推不动的事，然后被同一段文案再顶回来一次。
+    lines.push('要用户动手才能往下走的（登录、装依赖、把设备接上、拍板选一个），'
+      + '标成等人：team_requirement action=wait id=<条目 id>。标完它就不再挡这一轮结束，'
+      + '但会留在清单上，用户操作完还能接着做。')
     // 标了「在办」的那些不用再催开工：它们缺的是收尾。
     lines.push('标了「在办」的是已经接手没交的——要么把它做完标 done，要么说清楚卡在哪；'
       + '没标的才需要先 start 再动手。')

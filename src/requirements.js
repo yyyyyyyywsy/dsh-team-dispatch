@@ -1,12 +1,17 @@
 // 用户要求清单的纯函数层。只做数据变换，不读文件不发请求
 
-// 三态：待办 / 正在处理 / 已完成。
-// 中间那一档不是为了好看——一条活被认领之后，清单上还写着「待办」，
+// 四态：待办 / 正在处理 / 等人 / 已完成。
+// 中间那档不是为了好看——一条活被认领之后，清单上还写着「待办」，
 // 主代理和用户都看不出它到底有没有人管；而只写「已完成」又会撒谎。
-export const REQ_STATUSES = Object.freeze(['open', 'in_progress', 'done'])
+// 「等人」是第四档，不是第三档的变体：它说的是这条活卡在用户身上
+// （要登录、要装依赖、要把设备接上、要他拍板），主代理再使劲也推不动。
+// 把它当「没做完」记，收尾门就会一直拦着，换来的只是模型去调没用的工具凑步数。
+export const REQ_STATUSES = Object.freeze(['open', 'in_progress', 'waiting', 'done'])
 
 // 没做完的两种。判定「还欠不欠账」只认这个函数，别在各处自己写 === 'open'，
 // 加一档状态时漏掉一处，那一处就会把在办的事当成干完了。
+// waiting 故意不在这里：卡在用户身上的活不欠主代理的账，它该被显示、被提醒，
+// 但不该挡住这一轮结束。
 export function isOpenStatus (status) {
   return status === 'open' || status === 'in_progress'
 }
@@ -78,6 +83,8 @@ export function parseEntryLine (raw) {
     else if (inner === '') status = 'open'
     // [~] / [正在处理] / [doing]：认领了但没交。sync 时能把这一档写回去。
     else if (inner === '~' || inner === '正在处理' || inner === 'doing' || inner === 'in_progress') status = 'in_progress'
+    // [等] / [等人] / [waiting] / [等用户]：卡在用户身上，主代理推不动。
+    else if (inner === '等' || inner === '等人' || inner === '等用户' || inner === 'waiting' || inner === 'blocked') status = 'waiting'
     else if (Object.prototype.hasOwnProperty.call(KIND_MARKS, inner)) kind = KIND_MARKS[inner]
     else if (Object.prototype.hasOwnProperty.call(SKIP_MARKS, inner)) scope = SKIP_MARKS[inner]
     else break
@@ -127,10 +134,12 @@ export function parseBook (raw) {
     items.push({
       id,
       text,
-      // 老文件里只有 open / done。三态读回来时 done 优先，其次看这一行的标记。
+      // 老文件里只有 open / done。四态读回来时 done 优先，其次看这一行的标记。
       status: row.status === 'done' || parsed.status === 'done'
         ? 'done'
-        : (row.status === 'in_progress' || parsed.status === 'in_progress' ? 'in_progress' : 'open'),
+        : (row.status === 'in_progress' || parsed.status === 'in_progress'
+          ? 'in_progress'
+          : (row.status === 'waiting' || parsed.status === 'waiting' ? 'waiting' : 'open')),
       // 老清单里没有 kind 这一列，按句子补一次：全当 need 的话，
       // 「不许动数据库」这种也会挂进待办，面板上就分不出活和红线。
       kind: isKind(row.kind) ? row.kind : (parsed.kind || inferKind(text)),
@@ -365,6 +374,14 @@ export function openNonNeeds (book) {
   return openRequirements(book).filter((it) => it.kind === 'note' || it.kind === 'direction' || it.kind === 'constraint')
 }
 
+// 卡在用户身上的活。它们不属于 open（不欠账），但也不是 done：
+// 主代理推不动，只能等用户登录、装依赖、把设备接上、拍板。
+export function waitingNeeds (book) {
+  const items = book && Array.isArray(book.items) ? book.items : []
+  return items.filter((it) => it.status === 'waiting' && it.scope !== 'skip'
+    && it.kind !== 'note' && it.kind !== 'direction' && it.kind !== 'constraint')
+}
+
 // 约束与方向不分来源：用户提的和主代理自己推的，最后都落在同一组里。
 // 分开摆没有意义——它们都不是「活」，都只在一个条件下才该消失（过时或写错），
 // 而看的人只关心「现在有哪些前提还成立」，不关心这句话当初谁说的。
@@ -403,10 +420,16 @@ export function requirementStats (book) {
   let open = 0
   let openNeed = 0
   let inProgress = 0
+  let waiting = 0
   let skipped = 0
   for (const it of items) {
     if (it.scope === 'skip') {
       skipped += 1
+      continue
+    }
+    // 等人的不欠账，但它确实是「还没结束」，所以单独数一格，别混进 open。
+    if (it.status === 'waiting') {
+      waiting += 1
       continue
     }
     if (!isOpenStatus(it.status)) continue
@@ -418,12 +441,15 @@ export function requirementStats (book) {
   // 两者相加才是文件里真正有多少条。闸门认的是 recorded——
   // 「看过并判过」也算看过，否则跳过之后闸门会重新立起来，白跳一次。
   // inProgress 是 open 的子集，不是第四种独立的数：加起来不能重复计数。
+  // waiting 不进 open（它不欠账），但要单独报出去——面板和注入都得看得见它，
+  // 否则一条「等你操作」的活会从清单上凭空消失。
   return {
     total: items.length - skipped,
     open,
     openNeed,
     inProgress,
-    done: items.length - skipped - open,
+    waiting,
+    done: items.length - skipped - open - waiting,
     skipped,
     recorded: items.length,
   }
@@ -438,10 +464,13 @@ export function requirementStats (book) {
 export function requirementBlock (book, notesBook, options) {
   const needs = openNeeds(book)
   const own = notesBook == null ? [] : openNeeds(notesBook)
+  // 卡在用户身上的活：不算欠账，但必须显示出来——不显示，模型就不知道
+  // 这一轮为什么停在这里，也不知道下一步该催用户做什么。
+  const blockedOnUser = waitingNeeds(book)
   const others = backgroundItems(book, notesBook)
-  if (needs.length === 0 && own.length === 0 && others.length === 0) return ''
+  if (needs.length === 0 && own.length === 0 && others.length === 0 && blockedOnUser.length === 0) return ''
   const limit = options && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 20
-  const mark = (it) => (it.status === 'in_progress' ? '[~]' : '[ ]')
+  const mark = (it) => (it.status === 'in_progress' ? '[~]' : (it.status === 'waiting' ? '[等]' : '[ ]'))
   const lines = []
 
   // 标题按「还差几条活」写，不按总条数：写总条数的话，一句约束挂在那儿，
@@ -450,6 +479,13 @@ export function requirementBlock (book, notesBook, options) {
     ? `## 用户要求清单（还差 ${needs.length} 条没做完）`
     : '## 用户要求清单（没有待办的活）'
   lines.push(head)
+  // 等人的单开一行说明。写进标题会把「还差几条」搅浑，藏起来又会让模型
+  // 以为自己漏了一条。放在这里：说清它们不挡收尾，但要记得去催。
+  if (blockedOnUser.length > 0) {
+    lines.push(`有 ${blockedOnUser.length} 条卡在用户身上，不算你的欠账，不挡这一轮结束：`
+      + blockedOnUser.slice(0, 5).map((it) => `${it.id} ${it.text}`).join('；')
+      + '。等你操作完再接着做。')
+  }
   lines.push('这些是用户从头到尾提的全部要求，不是任务板。任务板只记已经派出去的活，这里记的是用户说过的话。')
   // 顺序就是优先级（req-182）：面板上挪上下、这里就是列出的先后。
   // 明写一句，否则模型看到一串并列条目只会挑顺手的做。

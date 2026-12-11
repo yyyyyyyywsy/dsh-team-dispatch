@@ -141,6 +141,7 @@ window.__ModuleLoader__.load({
       'req.moveDown': '往下挪一格',
       'req.status.open': '待办',
       'req.status.in_progress': '进行中',
+      'req.status.waiting': '等你',
       'req.status.done': '已完成',
       'req.kind.need': '需求',
       'req.kind.direction': '方向',
@@ -425,6 +426,7 @@ window.__ModuleLoader__.load({
       'req.moveDown': 'Move down',
       'req.status.open': 'Open',
       'req.status.in_progress': 'In progress',
+      'req.status.waiting': 'Waiting on you',
       'req.status.done': 'Done',
       'req.kind.need': 'Need',
       'req.kind.direction': 'Direction',
@@ -1232,7 +1234,7 @@ window.__ModuleLoader__.load({
             text: item.text,
             // 三态原样带过来：面板要能分开「没动」和「在办」，
             // 而认不出来的一律当 open——宁可多显示一条待办，也别把活藏了。
-            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : 'open'),
+            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : (item.status === 'waiting' ? 'waiting' : 'open')),
             // 后端只认这四个；认不出来的一律当真需求，宁可多拦一次也别把活漏了。
             kind: item.kind === 'direction' || item.kind === 'note' || item.kind === 'constraint' ? item.kind : 'need',
             ts: Number.isFinite(item.ts) ? item.ts : 0,
@@ -1278,7 +1280,7 @@ window.__ModuleLoader__.load({
           items.push({
             id: item.id,
             text: item.text,
-            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : 'open'),
+            status: item.status === 'done' ? 'done' : (item.status === 'in_progress' ? 'in_progress' : (item.status === 'waiting' ? 'waiting' : 'open')),
             kind: item.kind === 'direction' || item.kind === 'note' || item.kind === 'constraint' ? item.kind : 'need',
             ts: Number.isFinite(item.ts) ? item.ts : 0,
           })
