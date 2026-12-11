@@ -1236,6 +1236,24 @@ export function createLedger ({ path, enabled, logger }) {
  * 台账里这个会话派过多少次。内存计数活不过一个进程，headless 每轮新进程
  * 都会把它清零，上限就永远到不了；台账是跨进程的，所以按行数再数一遍。
  */
+/** 本会话派过的代理名（台账 owner 列），展示按会话过滤用。 */
+export function dispatchOwners (text, session) {
+  const names = new Set()
+  if (typeof text !== 'string' || text === '' || typeof session !== 'string' || session === '') return names
+  const bare = (value) => (value.startsWith('session-') ? value.slice(8) : value)
+  const target = bare(session)
+  for (const line of text.split('\n')) {
+    if (!line.includes('"event":"dispatch"')) continue
+    try {
+      const row = JSON.parse(line)
+      const rowSession = typeof row.session === 'string' ? row.session : ''
+      if (bare(rowSession) !== target) continue
+      if (typeof row.owner === 'string' && row.owner !== '') names.add(row.owner)
+    } catch {}
+  }
+  return names
+}
+
 export function countDispatches (text, session) {
   if (typeof text !== 'string' || text === '' || typeof session !== 'string' || session === '') return 0
   const tag = `"session":"${session}"`

@@ -85,6 +85,7 @@ import {
   toolName,
   noteSpawn,
   countDispatches,
+  dispatchOwners,
   noteReuseWake,
   noteWoke,
   noteDirectionPending,
@@ -1061,23 +1062,37 @@ export function apply (ctx, rawConfig) {
   // on the next look, but a panel that re-reads on every render should not hit
   // the disk each time.
   // ---------------------------------------------------------------------
-  let rosterCache = { at: 0, body: null }
+  // 缓存按会话分：面板只该显示本会话派过的代理，跨会话的花名册整份倒出来
+  // 会把别的对话的 t1/t2 一起显示（req-19）。
+  let rosterCache = { at: 0, bySession: new Map() }
   try {
     ctx.inject(['connection'], (child) => {
       child.effect(() => child.connection.fetch.register({
         path: ROSTER_ROUTE,
         methods: ['GET'],
         requestBody: 'buffered',
-        fetch: () => {
+        fetch: (request) => {
           try {
-            const now = Date.now()
-            if (rosterCache.body !== null && now - rosterCache.at < ROSTER_CACHE_MS) {
-              return Response.json(rosterCache.body)
+            const sessionId = new URL(request.url).searchParams.get('session') ?? ''
+            if (sessionId === '') {
+              return Response.json({ ok: false, error: 'session-required' }, { status: 400 })
             }
+            const now = Date.now()
+            const hit = rosterCache.bySession.get(sessionId)
+            if (hit !== undefined && now - rosterCache.at < ROSTER_CACHE_MS) {
+              return Response.json(hit)
+            }
+            // 只留本会话派过的名字；台账读不到时退回「什么都没派过」，
+            // 面板空着比显示别人的代理诚实。
+            let mine = new Set()
+            try {
+              mine = dispatchOwners(readFileSync(cfgFor().metricsPath, 'utf8'), sessionId)
+            } catch {}
             // readRoster treats a missing file as an empty roster, so no error
             // path is needed for "never registered anything yet".
-            const body = { ok: true, records: rosterRows(cfgFor().rosterPath) }
-            rosterCache = { at: now, body }
+            const records = rosterRows(cfgFor().rosterPath).filter((row) => mine.has(row.name))
+            const body = { ok: true, records }
+            rosterCache = { at: now, bySession: new Map([[sessionId, body]]) }
             return Response.json(body)
           } catch (error) {
             return Response.json({ ok: false, error: String(error?.message ?? error) }, { status: 500 })

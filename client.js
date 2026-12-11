@@ -1070,6 +1070,7 @@ window.__ModuleLoader__.load({
       catalogLoading: false,
       catalogError: '',
       roster: undefined,
+      rosterSession: '',
       rosterError: '',
       requirements: undefined,
       // 这两份数据属于哪个会话。store 是全局的一份，切会话时如果新数据还没回来，
@@ -1154,8 +1155,15 @@ window.__ModuleLoader__.load({
      */
     async function loadRoster () {
       if (typeof fetch !== 'function') return
+      const sessionId = typeof store.sessionId === 'string' ? store.sessionId : ''
+      store.rosterSession = sessionId
       try {
-        const response = await withTimeout(fetch(ROSTER_ROUTE_URL, { credentials: 'same-origin' }), 6000, 'roster')
+        // 花名册是跨会话的，路由按会话把范围收窄到本会话派过的代理，
+        // 否则表格看着像别的对话的队友也归在这里（req-19）。
+        const url = sessionId === ''
+          ? ROSTER_ROUTE_URL
+          : `${ROSTER_ROUTE_URL}?session=${encodeURIComponent(sessionId)}`
+        const response = await withTimeout(fetch(url, { credentials: 'same-origin' }), 6000, 'roster')
         if (response === null || typeof response !== 'object' || response.ok !== true) {
           store.rosterError = 'http'
           return
@@ -1314,7 +1322,7 @@ window.__ModuleLoader__.load({
     async function refresh (remote, sessionId) {
       if (typeof sessionId === 'string' && sessionId !== '') store.sessionId = sessionId
       if (store.catalog === undefined) void loadCatalog(remote)
-      if (store.roster === undefined) void loadRoster()
+      if (store.roster === undefined || (typeof store.sessionId === 'string' && store.rosterSession !== store.sessionId)) void loadRoster()
       try {
         const result = unwrap(await withTimeout(remote.settings.describe(), 6000, 'settings/describe'))
         const view = pickNamespace(result && result.namespaces)
