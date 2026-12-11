@@ -1508,6 +1508,9 @@ export function apply (ctx, rawConfig) {
       // 需求清单写过一次就够。add 和 sync 都算：sync 是一次性梳理，
       // add 是中途补一条，两者都证明「模型真的把要求写下来了」。
       // list / done / reopen / delete 不算——那些没写新要求。
+      // 主动问用户，就是在等用户——这一轮到这里可以停。工具层能确定性看见的
+      // 只有这一种「在等用户」，所以戳记在 post-execute，收尾门再读。
+      if (tool === 'ask_user_question') snap.awaitingUserTurn = snap.turn
       if (tool === TOOL_NAMES.REQUIREMENT) {
         const action = readArguments(exec).action
         // 工具层直接返回裸 {ok:true}，requirementWritten 只认宿主包装过的形状，
@@ -1919,6 +1922,7 @@ export function apply (ctx, rawConfig) {
         running: waiting,
         blocked: budget.spent,
         cap: live.maxBlockedPerTurn,
+        awaitingUser: snap.awaitingUserTurn === snap.turn,
       })
       if (!decision.block) return
 

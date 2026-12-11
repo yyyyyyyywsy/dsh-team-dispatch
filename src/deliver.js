@@ -117,7 +117,7 @@ export function deliverObjection ({ openRequirements, openNotes, background, blo
  * @param {number} [input.cap] - per-turn ceiling; 0 or missing means no ceiling.
  * @returns {{block: boolean, reason: string}} the decision.
  */
-export function decideDeliver ({ openRequirements, openNotes, running, blocked, cap } = {}) {
+export function decideDeliver ({ openRequirements, openNotes, running, blocked, cap, awaitingUser } = {}) {
   const rows = Array.isArray(openRequirements) ? openRequirements : []
   const own = Array.isArray(openNotes) ? openNotes : []
   if (rows.length === 0 && own.length === 0) return { block: false, reason: '' }
@@ -125,6 +125,11 @@ export function decideDeliver ({ openRequirements, openNotes, running, blocked, 
   // 没用的工具凑步数——它手里没有结果，也变不出结果来。
   // 注意这不是把 0.4.25 那个 bug 放回来：那时候拦的是「有子代理在跑」，现在
   // 拦的是「没在跑、但活没做完」。两者的区别就是这一行。
+  // 需要用户回复或者需要用户动手（登录、装依赖、把设备接上）才能往下走：这一轮
+  // 停在这里就是交代清楚了，不是没做完。硬顶着不让停，模型只能去调没用的工具凑
+  // 步数——它手里没有用户的答案，也变不出答案来。
+  if (awaitingUser === true) return { block: false, reason: 'waiting on user' }
+
   const waiting = Array.isArray(running) ? running.filter((name) => typeof name === 'string' && name !== '') : []
   if (waiting.length > 0) return { block: false, reason: `waiting on ${waiting.length}` }
 
