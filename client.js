@@ -78,7 +78,6 @@ window.__ModuleLoader__.load({
       'panel.teamCap': '团队数量上限',
       'panel.teamCapDesc': '这个对话最多派几个代理，同一方向的活归给同一个',
       'panel.directions': '每个代理在做什么',
-      'panel.directionEmpty': '还没有方向，派完记得 append',
       'panel.cap.6': '最多 6 个',
       'panel.cap.12': '最多 12 个（默认）',
       'panel.cap.24': '最多 24 个',
@@ -280,7 +279,6 @@ window.__ModuleLoader__.load({
       'panel.teamCap': 'Team size cap',
       'panel.teamCapDesc': 'How many agents this conversation may field, one per direction',
       'panel.directions': 'What each agent is doing',
-      'panel.directionEmpty': 'No direction yet — append one after the spawn',
       'panel.cap.6': 'Up to 6',
       'panel.cap.12': 'Up to 12 (default)',
       'panel.cap.24': 'Up to 24',
@@ -1887,6 +1885,9 @@ window.__ModuleLoader__.load({
           : typeof agent?.label === 'string' ? agent.label : ''
         if (name === '') continue
         const scope = rosterScope(name, agent?.createdAt) ?? ''
+        // 只列真正记过方向的（req-22）：台账里没有这一行就不出现，不拿
+        // 「还没有方向」占位，否则这块就退化成整份目录的副本。
+        if (scope === '') continue
         rows.push(react.createElement(
           'div',
           { key: `dir-${name}`, className: 'td-panel__row', title: scope },
@@ -1894,7 +1895,7 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'td-panel__label' },
             react.createElement('span', null, name),
-            react.createElement('span', { className: 'td-panel__sub' }, scope === '' ? t('panel.directionEmpty') : scope),
+            react.createElement('span', { className: 'td-panel__sub' }, scope),
           ),
         ))
       }
@@ -1904,7 +1905,7 @@ window.__ModuleLoader__.load({
           key: 'dir-sec',
           t,
           nameKey: 'panel.directions',
-          note: String(list.length),
+          note: String(rows.length),
         }),
         react.createElement('div', { key: 'dir-rows', className: 'td-dirs' }, ...rows),
       ]
