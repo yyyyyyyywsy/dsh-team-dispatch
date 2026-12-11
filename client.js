@@ -77,7 +77,7 @@ window.__ModuleLoader__.load({
       'panel.reusePolicyDesc': '这个对话里派发时怎么挑人',
       'panel.teamCap': '团队数量上限',
       'panel.teamCapDesc': '这个对话最多派几个代理，同一方向的活归给同一个',
-      'panel.directions': '每个代理在做什么',
+      'panel.directions': '子代理从事方向',
       'panel.cap.6': '最多 6 个',
       'panel.cap.12': '最多 12 个（默认）',
       'panel.cap.24': '最多 24 个',
@@ -278,7 +278,7 @@ window.__ModuleLoader__.load({
       'panel.reusePolicyDesc': 'How dispatch picks people in this conversation',
       'panel.teamCap': 'Team size cap',
       'panel.teamCapDesc': 'How many agents this conversation may field, one per direction',
-      'panel.directions': 'What each agent is doing',
+      'panel.directions': 'Subagent directions',
       'panel.cap.6': 'Up to 6',
       'panel.cap.12': 'Up to 12 (default)',
       'panel.cap.24': 'Up to 24',
@@ -1440,6 +1440,7 @@ window.__ModuleLoader__.load({
 .td-panel__sub{font-size:11px;opacity:.6;white-space:normal;line-height:1.35}
 /* 台账里的同一份行样式只读，不点开任何东西，光标别装成按钮。 */
 .td-dirs{margin:2px 0 12px}
+.td-dirs__idle{opacity:.55}
 .td-dirs .td-panel__row{cursor:default}
 .td-panel__value{flex:none;font-size:12px;opacity:.85}
 .td-panel__group{display:flex;flex-direction:column;gap:2px;padding:2px 0}
@@ -1876,26 +1877,37 @@ window.__ModuleLoader__.load({
      * 「它现在干什么」，不是流水账。台账为空时整块不出现，不留一个空标题。
      */
     function directionsBlock (t, agents) {
-      // 这一块问的是「本会话的代理各自在做什么」。名单只取本会话的子代理目录，
-      // 方向优先用台账里本会话写过的（req-22：花名册是跨会话共用的一个文件，
-      // 按名字去花名册里翻会翻到别的对话的 t1）；本会话还没记过方向的老代理
-      // 退回它这一轮的派发标签，绝不整份倒花名册。
-      const table = store.directions !== null && typeof store.directions === 'object' ? store.directions : {}
-      const list = Array.isArray(agents) ? agents : []
+      // 这一块列的是「每个子代理负责哪片范围」——花名册的职责范围那一列，
+      // 不是这次派发让它干什么（那是上面那张表的「在做什么」，两回事）。
+      //
+      // 名单取「主代理登记过方向的每一个代理」，不只是本会话派过的：方向是
+      // 长期约定，重开对话还得看得见。跑着的正常显示，没在跑的压暗。
+      const running = new Set()
+      for (const agent of Array.isArray(agents) ? agents : []) {
+        if (typeof agent?.name === 'string' && agent.running === true) running.add(agent.name)
+      }
+      // 一个名字多行：最后一行才是当前方向。
+      const latest = new Map()
+      if (store.roster instanceof Map) {
+        for (const [name, history] of store.roster) {
+          if (!Array.isArray(history) || history.length === 0) continue
+          const row = history[history.length - 1]
+          const scope = typeof row?.scope === 'string' ? row.scope.trim() : ''
+          if (scope === '') continue
+          latest.set(name, scope)
+        }
+      }
       const rows = []
-      for (const agent of list) {
-        if (rows.length >= 12) break
-        const name = typeof agent?.name === 'string' && agent.name !== ''
-          ? agent.name
-          : typeof agent?.label === 'string' ? agent.label : ''
-        if (name === '') continue
-        const scope = typeof table[name] === 'string'
-          ? table[name].trim()
-          : (typeof agent?.doing === 'string' ? agent.doing.trim() : '')
-        if (scope === '') continue
+      for (const name of [...latest.keys()].sort((a, b) => a.localeCompare(b))) {
+        const scope = latest.get(name)
+        const live = running.has(name)
         rows.push(react.createElement(
           'div',
-          { key: `dir-${name}`, className: 'td-panel__row', title: scope },
+          {
+            key: `dir-${name}`,
+            className: live ? 'td-panel__row' : 'td-panel__row td-dirs__idle',
+            title: scope,
+          },
           react.createElement(
             'div',
             { className: 'td-panel__label' },

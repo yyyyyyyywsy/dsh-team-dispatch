@@ -1112,7 +1112,11 @@ export function apply (ctx, rawConfig) {
             }
             // readRoster treats a missing file as an empty roster, so no error
             // path is needed for "never registered anything yet".
-            const records = rosterRows(cfgFor().rosterPath).filter((row) => mine.has(row.name))
+            //
+            // 整份花名册都发过去：方向块要列「主代理登记过方向的每一个代理」，
+            // 不只是本会话派过的那些（按会话过滤只用于展示本次派发，方向是
+            // 长期约定，跨会话也得看得见）。
+            const records = rosterRows(cfgFor().rosterPath)
             const body = { ok: true, records, directions }
             rosterCache = { at: now, bySession: new Map([[sessionId, body]]) }
             return Response.json(body)
