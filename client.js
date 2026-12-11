@@ -1885,8 +1885,11 @@ window.__ModuleLoader__.load({
       // 对话的 t1、别的项目的活一起堆上（req-19/20/23）。没登记过方向的不出现：
       // 派发前一定写过方向，没有方向说明这行不归这条链路。
       const running = new Set()
+      const agentByName = new Map()
       for (const agent of Array.isArray(agents) ? agents : []) {
-        if (typeof agent?.name === 'string' && agent.running === true) running.add(agent.name)
+        if (typeof agent?.name !== 'string' || agent.name === '') continue
+        agentByName.set(agent.name, agent)
+        if (agent.running === true) running.add(agent.name)
       }
       // 一个名字可能有多行：最后一行才是当前方向。
       const latest = new Map()
@@ -1906,7 +1909,11 @@ window.__ModuleLoader__.load({
       for (const name of Object.keys(assigned)) names.add(name)
       const rows = []
       for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
-        const scope = latest.get(name) ?? (typeof assigned[name] === 'string' ? assigned[name].trim() : '')
+        // 优先用本会话台账里那一条（完全准确）；老代理没有台账行，就按它
+        // 的创建时间从花名册里挑「这之后写的」行——同名 t1 在别的对话里
+        // 写过方向也不会被算进来（req-23）。
+        const created = agentByName.get(name)?.createdAt
+        const scope = String(assigned[name] ?? rosterRecord(name, created)?.scope ?? '').trim()
         if (scope === '') continue
         const live = running.has(name)
         rows.push(react.createElement(
