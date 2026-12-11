@@ -1088,13 +1088,32 @@ export function apply (ctx, rawConfig) {
             // 只留本会话派过的名字；台账读不到时退回「什么都没派过」，
             // 面板空着比显示别人的代理诚实。
             let mine = new Set()
+            let text = ''
             try {
-              mine = dispatchOwners(readFileSync(cfgFor().metricsPath, 'utf8'), sessionId)
+              text = readFileSync(cfgFor().metricsPath, 'utf8')
+              mine = dispatchOwners(text, sessionId)
             } catch {}
+            // 方向也按会话取：花名册是跨会话共用的一个文件，同名 t1 在不同
+            // 对话里各是一件事，只有台账知道这条方向是谁写的（req-22）。
+            const directions = {}
+            {
+              const bare = (value) => (value.startsWith('session-') ? value.slice(8) : value)
+              const target = bare(sessionId)
+              for (const line of text.split('\n')) {
+                if (!line.includes('"event":"roster_append"') && !line.includes('"event":"roster_merge"')) continue
+                try {
+                  const row = JSON.parse(line)
+                  if (bare(typeof row.session === 'string' ? row.session : '') !== target) continue
+                  const name = typeof row.owner === 'string' ? row.owner : ''
+                  const scope = typeof row.scope === 'string' ? row.scope.trim() : ''
+                  if (name !== '' && scope !== '') directions[name] = scope
+                } catch {}
+              }
+            }
             // readRoster treats a missing file as an empty roster, so no error
             // path is needed for "never registered anything yet".
             const records = rosterRows(cfgFor().rosterPath).filter((row) => mine.has(row.name))
-            const body = { ok: true, records }
+            const body = { ok: true, records, directions }
             rosterCache = { at: now, bySession: new Map([[sessionId, body]]) }
             return Response.json(body)
           } catch (error) {

@@ -172,6 +172,10 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
           tool: ROSTER,
           taskBoard: taskStats(store.snapshotFor(key)).created,
           reason: typeof args.name === 'string' ? args.name : '',
+          // 方向写进台账：花名册是跨会话共用的一个文件，同名（t1）在不同
+          // 对话里各是一件事，只有带会话的台账能分清这条方向是谁的（req-22）。
+          owner: typeof args.name === 'string' ? args.name.trim() : '',
+          scope: typeof args.scope === 'string' ? args.scope.trim() : '',
         }, cfg)
         clearDirectionPending(store.snapshotFor(key), args.name)
         return result
@@ -222,6 +226,8 @@ export function buildTools ({ roster, store, ledger, cfgFor, sessionKey = resolv
           tool: ROSTER,
           taskBoard: taskStats(store.snapshotFor(key)).created,
           reason: `${from}->${into}`,
+          owner: into,
+          scope: typeof args.scope === 'string' ? args.scope.trim() : '',
         }, cfg)
         return {
           ok: true,

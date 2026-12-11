@@ -1182,6 +1182,11 @@ window.__ModuleLoader__.load({
           else history.push(record)
         }
         store.roster = byName
+        // 方向块只认这份按会话取出来的表：台账里没有本会话写过的方向，就
+        // 什么都不显示，不再从花名册按名字猜（req-22）。
+        store.directions = body && body.directions !== null && typeof body.directions === 'object'
+          ? body.directions
+          : {}
         store.rosterError = ''
       } catch (error) {
         store.rosterError = describeError(error)
@@ -1870,23 +1875,17 @@ window.__ModuleLoader__.load({
      * 一个名字会有多行历史（append-only），这里只取最后一行：要回答的是
      * 「它现在干什么」，不是流水账。台账为空时整块不出现，不留一个空标题。
      */
-    function directionsBlock (t, agents) {
-      // 这一块问的是「本会话的代理各自在做什么」，所以名单只能来自本会话的
-      // 子代理目录，不能来自花名册文件本身：花名册是跨会话共用的一个文件，
-      // 整个倒出来就把别的对话的 t1 / 别的项目的活一起列上了（req-19），
-      // 而同名的 t1 也会被读成另一边的方向（req-20）。目录带 createdAt，
-      // 用它筛出属于本会话这一轮的那几行台账。
-      const list = Array.isArray(agents) ? agents : []
+    function directionsBlock (t) {
+      // 这一块问的是「本会话的代理各自在做什么」。数据只来自台账按会话取
+      // 出来的方向表：花名册是跨会话共用的一个文件，整个倒出来会把别的对话
+      // 的 t1、别的项目的活一起列上（req-19/20），按名字猜方向也猜不准
+      // （req-22）。台账里没有方向的代理不出现，不拿占位文字凑数。
+      const table = store.directions !== null && typeof store.directions === 'object' ? store.directions : {}
+      const names = Object.keys(table).sort((a, b) => a.localeCompare(b))
       const rows = []
-      for (const agent of list) {
+      for (const name of names) {
         if (rows.length >= 12) break
-        const name = typeof agent?.name === 'string' && agent.name !== ''
-          ? agent.name
-          : typeof agent?.label === 'string' ? agent.label : ''
-        if (name === '') continue
-        const scope = rosterScope(name, agent?.createdAt) ?? ''
-        // 只列真正记过方向的（req-22）：台账里没有这一行就不出现，不拿
-        // 「还没有方向」占位，否则这块就退化成整份目录的副本。
+        const scope = typeof table[name] === 'string' ? table[name].trim() : ''
         if (scope === '') continue
         rows.push(react.createElement(
           'div',
@@ -2269,11 +2268,6 @@ window.__ModuleLoader__.load({
       return typeof doing === 'string' && doing.trim() !== '' ? doing.trim() : undefined
     }
 
-    function rosterScope (name, createdAt) {
-      const record = rosterRecord(name, createdAt)
-      const scope = record === undefined ? undefined : record.scope
-      return typeof scope === 'string' && scope.trim() !== '' ? scope.trim() : undefined
-    }
     /**
      * The task board, read from the Lead session's `agentTeam` projection.
      *
@@ -2611,7 +2605,7 @@ window.__ModuleLoader__.load({
           shownRows.length === 0 && rows.length > 0
             ? react.createElement('div', { className: 'td-empty' }, t('view.agentsRunningEmpty'))
             : react.createElement(SubagentRows, { t, rows: shownRows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
-          ...directionsBlock(t, rows),
+          ...directionsBlock(t),
           react.createElement(Section, {
             t,
             nameKey: 'view.tasks',
