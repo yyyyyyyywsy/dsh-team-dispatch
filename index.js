@@ -1074,10 +1074,13 @@ export function apply (ctx, rawConfig) {
         fetch: (request) => {
           try {
             const sessionId = new URL(request.url).searchParams.get('session') ?? ''
-            if (sessionId === '') {
-              return Response.json({ ok: false, error: 'session-required' }, { status: 400 })
-            }
             const now = Date.now()
+            // 没带会话就没有过滤依据：整份返回，客户端自己按 createdAt 收窄。
+            // 以前这里直接 400，面板会整块空掉，比多显示几行更糟。
+            if (sessionId === '') {
+              const all = { ok: true, records: rosterRows(cfgFor().rosterPath) }
+              return Response.json(all)
+            }
             const hit = rosterCache.bySession.get(sessionId)
             if (hit !== undefined && now - rosterCache.at < ROSTER_CACHE_MS) {
               return Response.json(hit)

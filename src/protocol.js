@@ -40,6 +40,7 @@ export const CODE = Object.freeze({
   PREFLIGHT_REQUIRED: 'TEAM_PREFLIGHT_REQUIRED',
   REQUIREMENTS_REQUIRED: 'TEAM_REQUIREMENTS_REQUIRED',
   DIRECTION_REQUIRED: 'TEAM_DIRECTION_REQUIRED',
+  NAME_REQUIRED: 'TEAM_NAME_REQUIRED',
   COLD_START: 'TEAM_COLD_START',
 })
 
@@ -460,7 +461,7 @@ export function buildDispatchAddendum ({ goalMode, meaningfulSubject, model, rea
     lines.push(
       '',
       '## 子代理要有名字',
-      '派活时给对方起一个能看出在做什么的名字（例如 `roster-parse`、`css-theme`），不要用 `t1`/`t2`/`agent-1` 这类编号。编号在台账和任务板上看不出谁在干什么，事后也搜不回来；名字只起一次、之后不改，所以起名成本只付一遍。',
+      '派活时给对方起一个能看出在做什么的名字（例如 `roster-parse`、`css-theme`），不要用 `t1`/`t2`/`agent-1` 这类编号：编号会被 `TEAM_NAME_REQUIRED` 当场挡回，而名字只起一次、之后不改，起名成本只付一遍。',
       '`team_task_list` 的「主题」列取的就是这个名字。',
     )
   }

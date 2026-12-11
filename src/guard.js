@@ -318,6 +318,26 @@ export function decideSpawn ({ snap, cfg, tool, owner, boardAvailable = true, ro
   // 但让前面几道理由更具体的闸门先说话。
   // readyAgents 为 null 表示台账读不出来（不是「台账是空的」）：读不出来就
   // 等于不知道有哪些方向，这时拦人只是在拦诚实派发，跳过这道闸门。
+  // Gate 4.9 — 名字得看得出在做什么。用户要求子代理用有意义的名字，而名字
+  // 只在创建时能传一次、之后没有改名通道，所以 `t1` / `agent-3` 这种编号
+  // 一旦派出去就永久挂在面板和台账上。放到这里挡，代价只在第一次。
+  {
+    const spawnOwner = typeof owner === 'string' ? owner.trim() : ''
+    if (/^(?:t|agent)[-_]?\d+$/i.test(spawnOwner)) {
+      return {
+        kind: 'deny',
+        event: 'deny',
+        code: CODE.NAME_REQUIRED,
+        reason: [
+          `${tool} 用了编号名 ${spawnOwner}，被拒绝。`,
+          '用户设的规矩：子代理要有能看出在做什么的名字，比如 `roster-parse`、`icon-enlarge`。',
+          `下一步：把 name 换成描述这件事的名字（看它在干什么，不看它是第几个），再派一次。`,
+          '名字创建后改不了，编号会让面板和台账事后读不出谁在做什么。',
+        ].join(''),
+        owner,
+      }
+    }
+  }
   if (Array.isArray(readyAgents)) {
     const spawnOwner = typeof owner === 'string' ? owner.trim() : ''
     if (!readyAgents.includes(spawnOwner)) {

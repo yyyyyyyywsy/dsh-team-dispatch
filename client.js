@@ -1872,13 +1872,21 @@ window.__ModuleLoader__.load({
      * 一个名字会有多行历史（append-only），这里只取最后一行：要回答的是
      * 「它现在干什么」，不是流水账。台账为空时整块不出现，不留一个空标题。
      */
-    function directionsBlock (t) {
-      if (!(store.roster instanceof Map) || store.roster.size === 0) return []
+    function directionsBlock (t, agents) {
+      // 这一块问的是「本会话的代理各自在做什么」，所以名单只能来自本会话的
+      // 子代理目录，不能来自花名册文件本身：花名册是跨会话共用的一个文件，
+      // 整个倒出来就把别的对话的 t1 / 别的项目的活一起列上了（req-19），
+      // 而同名的 t1 也会被读成另一边的方向（req-20）。目录带 createdAt，
+      // 用它筛出属于本会话这一轮的那几行台账。
+      const list = Array.isArray(agents) ? agents : []
       const rows = []
-      for (const [name, history] of store.roster) {
+      for (const agent of list) {
         if (rows.length >= 12) break
-        const last = Array.isArray(history) && history.length > 0 ? history[history.length - 1] : null
-        const scope = last && typeof last.scope === 'string' ? last.scope.trim() : ''
+        const name = typeof agent?.name === 'string' && agent.name !== ''
+          ? agent.name
+          : typeof agent?.label === 'string' ? agent.label : ''
+        if (name === '') continue
+        const scope = rosterScope(name, agent?.createdAt) ?? ''
         rows.push(react.createElement(
           'div',
           { key: `dir-${name}`, className: 'td-panel__row', title: scope },
@@ -1890,12 +1898,13 @@ window.__ModuleLoader__.load({
           ),
         ))
       }
+      if (rows.length === 0) return []
       return [
         react.createElement(Section, {
           key: 'dir-sec',
           t,
           nameKey: 'panel.directions',
-          note: String(store.roster.size),
+          note: String(list.length),
         }),
         react.createElement('div', { key: 'dir-rows', className: 'td-dirs' }, ...rows),
       ]
@@ -2237,7 +2246,7 @@ window.__ModuleLoader__.load({
      * at: falling back to the frozen label is wrong but harmless, showing another
      * conversation's work is neither.
      */
-    function rosterDoing (name, createdAt) {
+    function rosterRecord (name, createdAt) {
       if (store.roster === undefined) return undefined
       const history = store.roster.get(name)
       if (!Array.isArray(history) || history.length === 0) return undefined
@@ -2250,9 +2259,19 @@ window.__ModuleLoader__.load({
         if (since !== undefined && usedMs < since) continue
         if (best === undefined || usedMs > best.usedMs) best = { record, usedMs }
       }
-      if (best === undefined) return undefined
-      const doing = best.record.doing
+      return best === undefined ? undefined : best.record
+    }
+
+    function rosterDoing (name, createdAt) {
+      const record = rosterRecord(name, createdAt)
+      const doing = record === undefined ? undefined : record.doing
       return typeof doing === 'string' && doing.trim() !== '' ? doing.trim() : undefined
+    }
+
+    function rosterScope (name, createdAt) {
+      const record = rosterRecord(name, createdAt)
+      const scope = record === undefined ? undefined : record.scope
+      return typeof scope === 'string' && scope.trim() !== '' ? scope.trim() : undefined
     }
     /**
      * The task board, read from the Lead session's `agentTeam` projection.
@@ -2591,7 +2610,7 @@ window.__ModuleLoader__.load({
           shownRows.length === 0 && rows.length > 0
             ? react.createElement('div', { className: 'td-empty' }, t('view.agentsRunningEmpty'))
             : react.createElement(SubagentRows, { t, rows: shownRows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
-          ...directionsBlock(t),
+          ...directionsBlock(t, rows),
           react.createElement(Section, {
             t,
             nameKey: 'view.tasks',
