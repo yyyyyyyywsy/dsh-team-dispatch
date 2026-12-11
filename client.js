@@ -1880,26 +1880,34 @@ window.__ModuleLoader__.load({
       // 这一块列的是「每个子代理负责哪片范围」——花名册的职责范围那一列，
       // 不是这次派发让它干什么（那是上面那张表的「在做什么」，两回事）。
       //
-      // 名单取「主代理登记过方向的每一个代理」，不只是本会话派过的：方向是
-      // 长期约定，重开对话还得看得见。跑着的正常显示，没在跑的压暗。
+      // 名单按对话取：本会话的子代理目录（目录天生只含这个对话的）+ 本会话
+      // 台账里记过方向的名字。花名册是全机共用的一份文件，直接倒出来会把别的
+      // 对话的 t1、别的项目的活一起堆上（req-19/20/23）。没登记过方向的不出现：
+      // 派发前一定写过方向，没有方向说明这行不归这条链路。
       const running = new Set()
       for (const agent of Array.isArray(agents) ? agents : []) {
         if (typeof agent?.name === 'string' && agent.running === true) running.add(agent.name)
       }
-      // 一个名字多行：最后一行才是当前方向。
+      // 一个名字可能有多行：最后一行才是当前方向。
       const latest = new Map()
       if (store.roster instanceof Map) {
         for (const [name, history] of store.roster) {
           if (!Array.isArray(history) || history.length === 0) continue
           const row = history[history.length - 1]
           const scope = typeof row?.scope === 'string' ? row.scope.trim() : ''
-          if (scope === '') continue
-          latest.set(name, scope)
+          if (scope !== '') latest.set(name, scope)
         }
       }
+      const assigned = store.directions !== null && typeof store.directions === 'object' ? store.directions : {}
+      const names = new Set()
+      for (const agent of Array.isArray(agents) ? agents : []) {
+        if (typeof agent?.name === 'string' && agent.name !== '') names.add(agent.name)
+      }
+      for (const name of Object.keys(assigned)) names.add(name)
       const rows = []
-      for (const name of [...latest.keys()].sort((a, b) => a.localeCompare(b))) {
-        const scope = latest.get(name)
+      for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+        const scope = latest.get(name) ?? (typeof assigned[name] === 'string' ? assigned[name].trim() : '')
+        if (scope === '') continue
         const live = running.has(name)
         rows.push(react.createElement(
           'div',
