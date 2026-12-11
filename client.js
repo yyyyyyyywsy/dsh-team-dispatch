@@ -574,6 +574,9 @@ window.__ModuleLoader__.load({
     // Same path the host route registers. Kept as a literal here rather than
     // imported, because the client bundle cannot reach the server entry.
     const ROSTER_ROUTE_URL = '/api/team-dispatch/roster'
+    // 派发与登记方向是同一步的事，间隔不会长；留一个宽窗口是为了容忍慢启动
+    // 和时钟抖动，不是为了让别的对话的记录挤进来。
+    const ROSTER_LINK_MS = 6 * 60 * 60 * 1000
     // 需求清单的只读通道，路径跟 index.js 那条一致。
     const REQUIREMENTS_ROUTE_URL = '/api/team-dispatch/requirements'
 
@@ -2286,8 +2289,7 @@ window.__ModuleLoader__.load({
      * at: falling back to the frozen label is wrong but harmless, showing another
      * conversation's work is neither.
      */
-    function rosterRecord (name, createdAt) {
-      if (store.roster === undefined) return undefined
+    function rosterRecord (name, createdAt) {      if (store.roster === undefined) return undefined
       const history = store.roster.get(name)
       if (!Array.isArray(history) || history.length === 0) return undefined
       const since = typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : undefined
@@ -2297,6 +2299,9 @@ window.__ModuleLoader__.load({
         const usedMs = typeof record.usedMs === 'number' ? record.usedMs : undefined
         if (usedMs === undefined) continue
         if (since !== undefined && usedMs < since) continue
+        // 方向是派发当时登记的，所以只认创建之后不长的一段窗口。没有上界的话，
+        // 另一个对话里同名的 t1 今天写的那行会挂到本会话的 t1 头上（req-23）。
+        if (since !== undefined && usedMs - since > ROSTER_LINK_MS) continue
         if (best === undefined || usedMs > best.usedMs) best = { record, usedMs }
       }
       return best === undefined ? undefined : best.record
