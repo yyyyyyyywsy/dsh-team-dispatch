@@ -2302,7 +2302,10 @@ window.__ModuleLoader__.load({
         // 方向是派发当时登记的，所以只认创建之后不长的一段窗口。没有上界的话，
         // 另一个对话里同名的 t1 今天写的那行会挂到本会话的 t1 头上（req-23）。
         if (since !== undefined && usedMs - since > ROSTER_LINK_MS) continue
-        if (best === undefined || usedMs > best.usedMs) best = { record, usedMs }
+        // 取「创建之后最近的那一行」而不是最新的一行：同名 t1 在别的对话里
+        // 后来也写过方向，最新一行往往是别人的；真正属于这个代理的是紧跟着
+        // 它创建时间登记的那条。
+        if (best === undefined || usedMs < best.usedMs) best = { record, usedMs }
       }
       return best === undefined ? undefined : best.record
     }

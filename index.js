@@ -552,7 +552,7 @@ function presenceNotice (live, mode, dispatch = true, why = 'turn', book = undef
   // 而且闸门关掉时不能说——那时写了也不拦，这句话就成了假承诺。
   // 这是聊天里的通知，不是协议段，不受那段的行数预算约束。
   const afterUser = why === 'user' && live.requirementGate !== false
-    ? '你插了话，这次的新要求先用 team_requirement action=add 写进清单，写完再动手；不写的话 team_task_create 和 subagent 都会被拒。'
+    ? '你插了话。带新要求就先用 team_requirement action=add 写进清单再动手，不写的话 team_task_create 和 subagent 都会被拒；这条插话确实没带要求（子代理回报、只叫你继续、你在补充背景），用 team_requirement action=add text="..." scope=skip 记一句就放行——skip 只留一句「看过、不用记」，不进上下文也不上面板。'
     : ''
   // `OPENING.close` was dead for the same reason `HEAD.close` was: the ternary
   // below replaces the whole body when dispatch is off, so the one reason that
