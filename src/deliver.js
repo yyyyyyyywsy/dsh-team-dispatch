@@ -89,6 +89,12 @@ export function deliverObjection ({ openRequirements, openNotes, background, blo
   if (Number.isFinite(blocked) && Number.isFinite(cap) && cap > 0 && blocked >= cap) {
     lines.push(`（这一轮已经拦了 ${blocked} 次，到上限了。这次放行，但没做完的事不会因为放行就消失。）`)
   }
+
+  // 被拦住的这一刻才是它最需要知道出口的时候：写在这里，它下一句就能照做。
+  // 只在协议段说一遍不够——协议段是常驻背景，被顶回来时眼前只有这段驳回文本。
+  lines.push('（如果你这一轮其实是在等用户——等他登录、装依赖、把设备接上、确认一个选择——'
+    + '那就先 ask_user_question 把要他做的事问出来；问过之后这一轮就可以停，'
+    + '不用为了凑进度去调没用的工具。）')
   return lines.join('\n')
 }
 
