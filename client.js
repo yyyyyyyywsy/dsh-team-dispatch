@@ -1902,13 +1902,20 @@ window.__ModuleLoader__.load({
         }
       }
       const assigned = store.directions !== null && typeof store.directions === 'object' ? store.directions : {}
-      const names = new Set()
-      for (const agent of Array.isArray(agents) ? agents : []) {
-        if (typeof agent?.name === 'string' && agent.name !== '') names.add(agent.name)
-      }
+      // 主对话只留 teamCap 个方向：在跑的排前面，其余按派发时间从新到旧。
+      // 一个对话干了几十轮、派过几十个代理，不代表现在手上还带着几十个。
+      const capRaw = Number(store.value?.teamCap)
+      const cap = Number.isFinite(capRaw) && capRaw >= 0 ? Math.floor(capRaw) : 12
+      const names = new Set(
+        [...agentByName.values()]
+          .sort((a, b) => (Number(b.running === true) - Number(a.running === true))
+            || ((Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)))
+          .map((agent) => agent.name),
+      )
       for (const name of Object.keys(assigned)) names.add(name)
       const rows = []
-      for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+      for (const name of names) {
+        if (cap > 0 && rows.length >= cap) break
         // 优先用本会话台账里那一条（完全准确）；老代理没有台账行，就按它
         // 的创建时间从花名册里挑「这之后写的」行——同名 t1 在别的对话里
         // 写过方向也不会被算进来（req-23）。
