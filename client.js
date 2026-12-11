@@ -1891,7 +1891,7 @@ window.__ModuleLoader__.load({
         if (name === '') continue
         const scope = typeof table[name] === 'string'
           ? table[name].trim()
-          : (typeof agent?.label === 'string' ? agent.label.trim() : '')
+          : (typeof agent?.doing === 'string' ? agent.doing.trim() : '')
         if (scope === '') continue
         rows.push(react.createElement(
           'div',
