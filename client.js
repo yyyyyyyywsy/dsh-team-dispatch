@@ -1875,17 +1875,23 @@ window.__ModuleLoader__.load({
      * 一个名字会有多行历史（append-only），这里只取最后一行：要回答的是
      * 「它现在干什么」，不是流水账。台账为空时整块不出现，不留一个空标题。
      */
-    function directionsBlock (t) {
-      // 这一块问的是「本会话的代理各自在做什么」。数据只来自台账按会话取
-      // 出来的方向表：花名册是跨会话共用的一个文件，整个倒出来会把别的对话
-      // 的 t1、别的项目的活一起列上（req-19/20），按名字猜方向也猜不准
-      // （req-22）。台账里没有方向的代理不出现，不拿占位文字凑数。
+    function directionsBlock (t, agents) {
+      // 这一块问的是「本会话的代理各自在做什么」。名单只取本会话的子代理目录，
+      // 方向优先用台账里本会话写过的（req-22：花名册是跨会话共用的一个文件，
+      // 按名字去花名册里翻会翻到别的对话的 t1）；本会话还没记过方向的老代理
+      // 退回它这一轮的派发标签，绝不整份倒花名册。
       const table = store.directions !== null && typeof store.directions === 'object' ? store.directions : {}
-      const names = Object.keys(table).sort((a, b) => a.localeCompare(b))
+      const list = Array.isArray(agents) ? agents : []
       const rows = []
-      for (const name of names) {
+      for (const agent of list) {
         if (rows.length >= 12) break
-        const scope = typeof table[name] === 'string' ? table[name].trim() : ''
+        const name = typeof agent?.name === 'string' && agent.name !== ''
+          ? agent.name
+          : typeof agent?.label === 'string' ? agent.label : ''
+        if (name === '') continue
+        const scope = typeof table[name] === 'string'
+          ? table[name].trim()
+          : (typeof agent?.label === 'string' ? agent.label.trim() : '')
         if (scope === '') continue
         rows.push(react.createElement(
           'div',
@@ -2605,7 +2611,7 @@ window.__ModuleLoader__.load({
           shownRows.length === 0 && rows.length > 0
             ? react.createElement('div', { className: 'td-empty' }, t('view.agentsRunningEmpty'))
             : react.createElement(SubagentRows, { t, rows: shownRows, width, onPick: (row) => { store.routeFor = row.id; emit() } }),
-          ...directionsBlock(t),
+          ...directionsBlock(t, rows),
           react.createElement(Section, {
             t,
             nameKey: 'view.tasks',
