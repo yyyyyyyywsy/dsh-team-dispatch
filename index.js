@@ -109,7 +109,7 @@ import {
 import { createRoster, rosterRows } from './src/roster.js'
 import { TOOL_NAMES, buildTools } from './src/tools.js'
 import { backgroundItems, emptyBook, encodeBook, moveRequirement, notesPath, openNeeds, openRequirements, parseBook, removeDoneRequirements, requirementPath, requirementStats } from './src/requirements.js'
-import { decideDeliver, deliverObjection, requirementRow } from './src/deliver.js'
+import { decideDeliver, deliverObjection, deliverSignature, requirementRow } from './src/deliver.js'
 
 const TAG = '[team-dispatch]'
 
@@ -1923,10 +1923,14 @@ export function apply (ctx, rawConfig) {
         blocked: budget.spent,
         cap: live.maxBlockedPerTurn,
         awaitingUser: snap.awaitingUserTurn === snap.turn,
+        lastRows: snap.deliverObjectionRows,
       })
       if (!decision.block) return
 
       noteDeliverBlocked(snap)
+      // 记住这次念的是哪份清单。清单一个字没变还拦第二次，换来的只是又一轮
+      // 工具空转——用户看到的正是「怎么一直收不了」。
+      snap.deliverObjectionRows = deliverSignature(open, own)
       ledger({
         session: key, turn: snap.turn, event: 'deliver',
         reason: decision.reason, blocked: snap.deliverBlockedInTurn,

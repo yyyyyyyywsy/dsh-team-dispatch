@@ -147,6 +147,9 @@ function emptySnapshot () {
     // 一边的拦截吃掉另一边的额度。
     deliverBlockedTurn: -1,
     deliverBlockedInTurn: 0,
+    // 上一次驳回念的是哪份清单。清单一个字没变就不再念第二遍：同样的话说两遍
+    // 换不来新动作，只会让模型去调没用的工具凑步数。
+    deliverObjectionRows: '',
     // 排着的提醒。pre-step 之外发不出消息，所以 subagent/end 只能先排进来，
     // 下一步再带出去；取走即清空。
     resumePending: [],

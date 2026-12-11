@@ -123,7 +123,7 @@ export function deliverObjection ({ openRequirements, openNotes, background, blo
  * @param {number} [input.cap] - per-turn ceiling; 0 or missing means no ceiling.
  * @returns {{block: boolean, reason: string}} the decision.
  */
-export function decideDeliver ({ openRequirements, openNotes, running, blocked, cap, awaitingUser } = {}) {
+export function decideDeliver ({ openRequirements, openNotes, running, blocked, cap, awaitingUser, lastRows } = {}) {
   const rows = Array.isArray(openRequirements) ? openRequirements : []
   const own = Array.isArray(openNotes) ? openNotes : []
   if (rows.length === 0 && own.length === 0) return { block: false, reason: '' }
@@ -145,7 +145,28 @@ export function decideDeliver ({ openRequirements, openNotes, running, blocked, 
     return { block: false, reason: `ceiling reached after ${spent}` }
   }
 
+  // 同一份清单不重复念第二遍。清单还是那一份，说明模型已经被告知过、也没有新
+  // 信息可以拿它怎么办——再拦一次只会换来一轮工具空转，用户看到的就是「怎么
+  // 一直收不了」。真要它动的是清单本身，那就得清单变了才拦。
+  const signature = [...rows, ...own].join('\u0001')
+  if (spent >= 1 && typeof lastRows === 'string' && lastRows === signature) {
+    return { block: false, reason: 'same rows as last objection' }
+  }
+
   return { block: true, reason: `openRequirements=${rows.length} openNotes=${own.length}` }
+}
+
+/**
+ * 这一次驳回念的是哪份清单。存下来给下一次比对：清单没变就不再念。
+ *
+ * @param {string[]} rows - the rendered requirement rows.
+ * @param {string[]} own - the rendered note rows.
+ * @returns {string} the signature.
+ */
+export function deliverSignature (rows, own) {
+  const a = Array.isArray(rows) ? rows : []
+  const b = Array.isArray(own) ? own : []
+  return [...a, ...b].join('\u0001')
 }
 
 /**
